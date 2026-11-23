@@ -79,7 +79,7 @@ a shell settings put system screen_off_timeout 1800000
 restore() { a shell svc power stayon false || true; a shell settings put system screen_off_timeout "${OLD_TIMEOUT:-60000}" || true; }
 trap restore EXIT
 a shell input keyevent KEYCODE_WAKEUP
-if a shell dumpsys window | grep -q -E "mDreamingLockscreen=true|mShowingLockscreen=true|Bouncer"; then
+if a shell dumpsys window | grep -q -E "mDreamingLockscreen=true|mShowingLockscreen=true"; then
   echo "the phone is locked: unlock it on the device, then press enter"; read -r _
 fi
 
