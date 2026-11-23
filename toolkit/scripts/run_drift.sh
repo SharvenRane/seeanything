@@ -7,7 +7,7 @@ N=${1:-1000}
 SH=${2:-8}
 cd /work
 if [ "$3" != "skipbench" ]; then
-  python -m seeanything_export.bench --out /out/bench
+  python -m seeanything_export.bench --out /out/bench || echo "bench failed, continuing"
 fi
 if [ ! -f /work/drift/ref_$N.pkl ]; then
   python -m seeanything_export.drift ref --n $N

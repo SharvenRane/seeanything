@@ -9,8 +9,8 @@
 # only (x86, no Snapdragon NPU or GPU), never performance numbers.
 #
 # Plans (each run: bench mode, masks on, words switch on a schedule, JSON pulled after):
-#   quick  60 s each: npu/w8a8, npu/fp16, gpu/fp16, cpu/int8dyn          (about 8 minutes with cool downs)
-#   full   quick + a 600 s soak on npu/w8a8 with a word switch every 30 s (about 20 minutes)
+#   quick  60 s each: npu/w8a8 camera and images, npu/fp16, gpu/fp16, cpu/int8dyn  (about 10 minutes with cool downs)
+#   full   quick + a 600 s soak on npu/w8a8 camera, word switch every 30 s     (about 22 minutes)
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ADB=${ADB:-adb}
@@ -54,12 +54,15 @@ a install -r -t "$APK" | tail -1
 a shell pm grant $PKG android.permission.CAMERA || true
 
 case "$PLAN" in
-  quick) RUNS="npu:w8a8:60:10 npu:fp16:60:10 gpu:fp16:60:10 cpu:int8dyn:60:10" ;;
-  full) RUNS="npu:w8a8:60:10 npu:fp16:60:10 gpu:fp16:60:10 cpu:int8dyn:60:10 npu:w8a8:600:30" ;;
-  emu) RUNS="cpu:int8dyn:60:10" ;;
+  quick) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
+  full) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:w8a8:600:30:camera" ;;
+  emu) RUNS="cpu:int8dyn:60:10:images" ;;
   *) echo "plan must be quick, full or emu"; exit 2 ;;
 esac
 RECIPES=$(for r in $RUNS; do echo "$r" | cut -d: -f2; done | sort -u | tr '\n' ' ')
+if echo "$RUNS" | grep -q images && [ -z "$FRAMES" ] && [ "$SOURCE" != images ]; then
+  echo "note: the images run needs frames on the device; pass --frames DIR (COCO val images with cats, cups, books)"
+fi
 echo "== push models ($RECIPES)"
 if [ -n "$FRAMES" ]; then
   bash "$HERE/push_models.sh" "$SERIAL" "$MODELS" $RECIPES --frames "$FRAMES"
@@ -78,20 +81,25 @@ if a shell dumpsys window | grep -q -E "mDreamingLockscreen=true|mShowingLockscr
   echo "the phone is locked: unlock it on the device, then press enter"; read -r _
 fi
 
-SWITCH="cup|banana|scissors|keys,phone|book|dog|potted plant|bottle,cup"
+# camera runs: everyday objects to put in front of the phone (cup, bottle, book, phone, keys, a plant)
+SWITCH="cup|bottle|book|keys,phone|potted plant|cup,bottle,book"
+# image runs: words that exist in the pushed COCO frames, so the mask stages are always measured
+SWITCH_IMAGES="cat|cup,bottle|person|book,chair|dog|cat,remote control"
 n=0
 for r in $RUNS; do
-  IFS=: read -r BACK VAR DUR EVERY <<< "$r"
+  IFS=: read -r BACK VAR DUR EVERY SRC <<< "$r"
+  [ "$SOURCE" = images ] && SRC=images  # --source images forces every run onto the pushed frames
+  if [ "$SRC" = images ]; then SW="$SWITCH_IMAGES"; else SW="$SWITCH"; fi
   n=$((n + 1))
-  TAG="run${n}_${BACK}_${VAR}_${DUR}s"
+  TAG="run${n}_${BACK}_${VAR}_${SRC}_${DUR}s"
   echo "== $TAG"
   a shell am force-stop $PKG
   a logcat -c
   a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
   # one quoted string: words with spaces must survive adb's shell join
-  a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SOURCE \
-    --es words 'cup' --ez bench true --ei duration_s $DUR --ei switch_every_s $EVERY \
-    --es switch_words '$SWITCH' --es tag $TAG" >/dev/null
+  a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SRC \
+    --es words '${SW%%|*}' --ez bench true --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es switch_words '$SW' --es tag $TAG" >/dev/null
   deadline=$(( $(date +%s) + DUR + 180 ))
   mid=$(( $(date +%s) + DUR / 2 ))
   shot=0

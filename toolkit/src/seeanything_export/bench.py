@@ -83,6 +83,8 @@ def main(argv=None) -> None:
                 rows.append({"graph": g, "runtime": "onnxruntime", "variant": "fp32", "threads": th, **r})
                 print(rows[-1], flush=True)
             for v in a.variants.split(","):
+                if g == "owl_text" and v in ("w8a16", "w8a8"):
+                    continue  # aborts inside the desktop LiteRT interpreter (see docs/STATUS.md)
                 p = models / f"{g}_{v}.tflite"
                 if not p.exists():
                     continue

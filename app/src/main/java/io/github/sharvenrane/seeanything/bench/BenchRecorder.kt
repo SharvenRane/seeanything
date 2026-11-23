@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Scripted run settings, read from intent extras (see spike/README.md). */
+/** Scripted run settings, read from intent extras (see docs/STATUS.md, phase 2 steps). */
 data class BenchConfig(
     val enabled: Boolean,
     val durationS: Int,

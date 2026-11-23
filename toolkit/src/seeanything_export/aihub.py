@@ -220,8 +220,8 @@ def cmd_drift(a) -> None:
                           for b in boxes])
 
     result = {"device": DEVICE, "n_owl_images": len(ids), "n_sam_images": len(sam_ids), "targets": {}}
-    for unit, v, tv in [tuple(t.split(":")) for t in a.targets.split(",")]:
-        tag = f"{v}_{unit}"
+    for unit, v, tv, ev, dv in [tuple(t.split(":")) for t in a.targets.split(",")]:
+        tag = f"{unit}_img-{v}_text-{tv}_enc-{ev}_dec-{dv}"
         log(f"target {tag}")
         r = {}
         try:
@@ -230,7 +230,7 @@ def cmd_drift(a) -> None:
             te = np.concatenate([o[0].reshape(1, -1) for o in txt]).astype(np.float64)
             te /= np.linalg.norm(te, axis=1, keepdims=True) + 1e-6
             r["text_cos_mean"] = float(np.mean(np.sum(te * te_ref, 1)))
-            io = _run_on_device(h, models / f"owl_image_{v}.tflite", unit, owl_in, f"owl_image_{tag}", cache)
+            io = _run_on_device(h, models / f"owl_image_{v}.tflite", unit, owl_in, f"owl_image_{v}_{unit}", cache)
             flips, hard, changes = [], [], 0
             for i, o in zip(ids, io):
                 hh, ww = imgs[i].shape[:2]
@@ -248,14 +248,14 @@ def cmd_drift(a) -> None:
             r["detector_error"] = f"{type(e).__name__}: {e}"
             log(f"  detector {tag} failed: {r['detector_error']}")
         try:
-            eo = _run_on_device(h, models / f"sam_encoder_{v}.tflite", unit, sam_in, f"sam_encoder_{tag}", cache)
+            eo = _run_on_device(h, models / f"sam_encoder_{ev}.tflite", unit, sam_in, f"sam_encoder_{ev}_{unit}", cache)
             dec_in, where = [], []
             for n, (o, s, boxes) in enumerate(zip(eo, scales, boxes_l)):
                 e = np.asarray(o[0]).reshape(1, 256, 64, 64).astype(np.float32)
                 for b in boxes:
                     dec_in.append((e, (np.array(b) * s).astype(np.float32)[None]))
                     where.append(n)
-            do = _run_on_device(h, models / f"sam_decoder_{v}.tflite", unit, dec_in, f"sam_decoder_{tag}", cache)
+            do = _run_on_device(h, models / f"sam_decoder_{dv}.tflite", unit, dec_in, f"sam_decoder_{dv}_enc-{ev}_{unit}", cache)
             ious, k = [], 0
             for n, i in enumerate(sam_ids):
                 hh, ww = imgs[i].shape[:2]
@@ -276,10 +276,28 @@ def cmd_drift(a) -> None:
     log("done")
 
 
+def cmd_layers(a) -> None:
+    """Op types per compute unit for finished profile jobs (what falls back to CPU and why it is slow)."""
+    h = hub()
+    out = {}
+    for jid in a.jobs.split(","):
+        prof = h.get_job(jid).download_profile()
+        by = {}
+        for l in prof.get("execution_detail", []) or []:
+            u = str(l.get("compute_unit", "?"))
+            t = str(l.get("type", l.get("name", "?")))
+            by.setdefault(u, {}).setdefault(t, 0)
+            by[u][t] += 1
+        out[jid] = by
+        print(jid, json.dumps(by), flush=True)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    (Path(a.out) / "layers.json").write_text(json.dumps(out, indent=1))
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="seeanything_export.aihub")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("devices", "profile", "drift"):
+    for name in ("devices", "profile", "drift", "layers"):
         p = sub.add_parser(name)
         p.add_argument("--models", default="/work/models")
         p.add_argument("--out", default="/out/aihub")
@@ -287,13 +305,14 @@ def main(argv=None) -> None:
         p.add_argument("--graphs", default=",".join(GRAPHS))
         p.add_argument("--ann", default="/data/annotations/instances_val2017.json")
         p.add_argument("--images", default="/data/val2017")
+        p.add_argument("--jobs", default="")
         p.add_argument("--n-owl", type=int, default=30)
         p.add_argument("--n-sam", type=int, default=12)
         p.add_argument("--boxes-per-image", type=int, default=4)
-        p.add_argument("--targets", default="npu:w8a16:fp16,npu:w8a8:fp16,npu:fp16:fp16,gpu:fp16:fp16",
-                       help="unit:image_and_mask_variant:text_variant, comma separated")
+        p.add_argument("--targets", default="npu:w8a8:fp16:fp16:fp16,npu:fp16:fp16:fp16:fp16,npu:w8a8:fp16:fp16:w8a8",
+                       help="unit:image:text:encoder:decoder variants, comma separated")
     a = ap.parse_args(argv)
-    {"devices": cmd_devices, "profile": cmd_profile, "drift": cmd_drift}[a.cmd](a)
+    {"devices": cmd_devices, "profile": cmd_profile, "drift": cmd_drift, "layers": cmd_layers}[a.cmd](a)
 
 
 if __name__ == "__main__":

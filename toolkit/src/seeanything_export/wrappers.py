@@ -124,8 +124,54 @@ class SamBoxDecoder(nn.Module):
         return masks[:, 0], iou[:, 0]
 
 
-def load_mobilesam(checkpoint: str, device: str = "cpu"):
+def _tinyvit_block_forward_4d(self, x):
+    """TinyViTBlock.forward with the window partition and reverse written in tensors of rank 4 or
+    less. The upstream 6D view/transpose lands on CPU in the Snapdragon HTP delegate (40 RESHAPE and
+    20 TRANSPOSE nodes on the S24 in AI Hub). Same arithmetic, element for element."""
+    import torch.nn.functional as F
+
+    H, W = self.input_resolution
+    B, L, C = x.shape
+    res_x = x
+    ws = self.window_size
+    if H == ws and W == ws:
+        x = self.attn(x)
+    else:
+        x = x.view(B, H, W, C)
+        pad_b = (ws - H % ws) % ws
+        pad_r = (ws - W % ws) % ws
+        padding = pad_b > 0 or pad_r > 0
+        if padding:
+            x = F.pad(x, (0, 0, 0, pad_r, 0, pad_b))
+        pH, pW = H + pad_b, W + pad_r
+        nH, nW = pH // ws, pW // ws
+        # partition: (B, pH, pW, C) -> (B*nH, ws, nW, ws*C) -> (B*nH, nW, ws, ws*C) -> (B*nH*nW, ws*ws, C)
+        x = x.reshape(B * nH, ws, nW, ws * C).transpose(1, 2).reshape(B * nH * nW, ws * ws, C)
+        x = self.attn(x)
+        # reverse: (B*nH*nW, ws*ws, C) -> (B*nH, nW, ws, ws*C) -> (B*nH, ws, nW, ws*C) -> (B, pH, pW, C)
+        x = x.reshape(B * nH, nW, ws, ws * C).transpose(1, 2).reshape(B, pH, pW, C)
+        if padding:
+            x = x[:, :H, :W].contiguous()
+        x = x.view(B, L, C)
+    x = res_x + self.drop_path(x)
+    x = x.transpose(1, 2).reshape(B, C, H, W)
+    x = self.local_conv(x)
+    x = x.view(B, C, L).transpose(1, 2)
+    x = x + self.drop_path(self.mlp(x))
+    return x
+
+
+def load_mobilesam(checkpoint: str, device: str = "cpu", rank4: bool = False):
+    """rank4=True swaps TinyViT's window partition for the rank 4 version (identical math)."""
     from mobile_sam import sam_model_registry
 
     sam = sam_model_registry["vit_t"](checkpoint=checkpoint)
+    if rank4:
+        import types
+
+        from mobile_sam.modeling.tiny_vit_sam import TinyViTBlock
+
+        for m in sam.image_encoder.modules():
+            if isinstance(m, TinyViTBlock):
+                m.forward = types.MethodType(_tinyvit_block_forward_4d, m)
     return sam.eval().to(device)
