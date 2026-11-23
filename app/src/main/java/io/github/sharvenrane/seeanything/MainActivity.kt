@@ -241,7 +241,7 @@ class MainActivity : AppCompatActivity() {
             .put("backend_requested", backend.name).put("npu_perf", npuPerf.name.lowercase()).put("variant", variant).put("source", source)
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
-            .put("input_paths", JSONObject(p.inputPaths()))
+            .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch)
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
         Log.i(TAG, "SEEANYTHING_BENCH_DONE ${f.path}")

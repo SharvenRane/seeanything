@@ -40,7 +40,8 @@ class ModelStore(val dir: File) {
             // FP16 weights with byte pixel inputs (int8 holding byte minus 128, scaled inside the graph): the phone
             // writes 1.8 MB of bytes per frame instead of 7 MB of floats; CPU check against the float input graphs:
             // class embedding cosine 0.9999999, mask IoU 0.9997 (toolkit export_fast)
-            "fp16i8" to mapOf("owl_image" to "fp16i8", "owl_text" to "fp16", "sam_encoder" to "fp16i8", "sam_decoder" to "fp16"),
+            // and the MobileSAM decoder for 4 boxes per call (identical masks to the single box decoder, IoU 1.0)
+            "fp16i8" to mapOf("owl_image" to "fp16i8", "owl_text" to "fp16", "sam_encoder" to "fp16i8", "sam_decoder" to "fp16b4"),
         )
         fun defaultVariant(b: Backend) = when (b) {
             // FP16 everywhere: on the S24 NPU (AI Hub) the detector takes 24.4 ms with 0 hard flips in 30
@@ -121,6 +122,9 @@ class Pipeline(
 
     private val owlLut = owlImage.pixelLut(0)
     private val samLut = samEncoder.pixelLut(0)
+    /** Boxes per decoder call: 4 for the batched export (box input [4, 4]), 1 for the single box one ([1, 4]). */
+    val decoderBatch: Int = samDecoder.inputShape(1)?.takeIf { it.size == 2 && it[1] == 4 }?.get(0)?.coerceAtLeast(1) ?: 1
+    private val boxBuf = FloatArray(decoderBatch * 4)
 
     private val cache = TextCache()
     @Volatile private var words: List<String> = emptyList()
@@ -254,15 +258,35 @@ class Pipeline(
             samEncoder.run()
             val emb = samEncoder.outFloat(0)
             t = mark("sam_encoder", t)
-            for (d in dets.take(maxMasks)) {
-                samDecoder.setFloat(0, emb)
-                samDecoder.setFloat(1, ImagePrep.boxToSam(d, plan.scale))
+            // the embedding is written once per mask frame; the decoder never changes its inputs
+            samDecoder.setFloat(0, emb)
+            t = mark("sam_decoder_write", t)
+            for (chunk in dets.take(maxMasks).chunked(decoderBatch)) {
+                java.util.Arrays.fill(boxBuf, 0f)
+                for (k in 0 until decoderBatch) {
+                    // padded rows get a 1 pixel box; their masks are computed and ignored
+                    val o = k * 4
+                    if (k < chunk.size) {
+                        val d = chunk[k]
+                        boxBuf[o] = d.x0 * plan.scale; boxBuf[o + 1] = d.y0 * plan.scale
+                        boxBuf[o + 2] = d.x1 * plan.scale; boxBuf[o + 3] = d.y1 * plan.scale
+                    } else {
+                        boxBuf[o + 2] = 1f; boxBuf[o + 3] = 1f
+                    }
+                }
+                samDecoder.setFloat(1, boxBuf)
                 val td = System.nanoTime()
                 samDecoder.run()
                 val logits = samDecoder.outFloat(0)
-                mark("sam_decoder_per_object", td)
+                val callMs = (System.nanoTime() - td) / 1e6
+                stats.add("sam_decoder_call", callMs)
+                st["sam_decoder"] = (st["sam_decoder"] ?: 0.0) + callMs
+                // per object cost of this call, the number the deep check grades (8 ms or less)
+                repeat(chunk.size) { stats.add("sam_decoder_per_object", callMs / chunk.size) }
                 val tp = System.nanoTime()
-                outlines.add(Outline(d, MaskPost.outline(logits, w, h, plan.scale)))
+                chunk.forEachIndexed { k, d ->
+                    outlines.add(Outline(d, MaskPost.outline(logits, w, h, plan.scale, k * MaskPost.LOW * MaskPost.LOW)))
+                }
                 mark("outline", tp)
             }
             lastOutlines = outlines

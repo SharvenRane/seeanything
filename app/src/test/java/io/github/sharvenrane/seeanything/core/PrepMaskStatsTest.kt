@@ -97,6 +97,17 @@ class MaskPostTest {
     }
 
     @Test
+    fun outlineReadsOneRowOfABatchedOutput() {
+        val one = square(10, 10, 20, 20)
+        val batch = FloatArray(3 * one.size) { -5f }
+        one.copyInto(batch, 2 * one.size)
+        val a = MaskPost.outline(one, 640, 480, 1.6f)
+        val b = MaskPost.outline(batch, 640, 480, 1.6f, 2 * one.size)
+        assertEquals(a.toList(), b.toList())
+        assertEquals(0, MaskPost.outline(batch, 640, 480, 1.6f, 0).size)
+    }
+
+    @Test
     fun emptyMaskHasNoOutline() {
         assertEquals(0, MaskPost.outline(FloatArray(256 * 256) { -1f }, 640, 480, 1.6f).size)
     }
