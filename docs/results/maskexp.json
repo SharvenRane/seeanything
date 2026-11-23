@@ -1,0 +1,35 @@
+{
+ "decoder w8a16 float[none]": [
+  0.5077761852169557,
+  25
+ ],
+ "decoder w8a16 float[div_sqrt]": [
+  0.5077142905307647,
+  25
+ ],
+ "decoder w8a16 float[layernorm]": [
+  0.507707818245343,
+  25
+ ],
+ "decoder w8a16 float[layernorm_softmax]": [
+  0.5058060960298375,
+  25
+ ],
+ "decoder w8a16 float[transpose_conv]": [
+  0.5072542861746023,
+  25
+ ],
+ "decoder w8a16 float[gelu]": [
+  0.5077133103287254,
+  25
+ ],
+ "encoder w8a8 float[none]": "RuntimeError: tflite/kernels/div.cc:262 data[i] != zero_point was not true.Node number 739 (DIV) failed to invoke.",
+ "encoder w8a8 float[div_sqrt]": [
+  0.5552484782193887,
+  25
+ ],
+ "encoder w8a8 float[layernorm]": [
+  0.5585367491068393,
+  25
+ ]
+}

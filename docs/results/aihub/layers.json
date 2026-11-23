@@ -1,0 +1,88 @@
+{
+ "jg97wwl85": {
+  "NPU": {
+   "MUL": 56,
+   "SUB": 23,
+   "PAD": 14,
+   "DEQUANTIZE": 69,
+   "CONV_2D": 14,
+   "GELU": 23,
+   "DEPTHWISE_CONV_2D": 15,
+   "ADD": 76,
+   "TRANSPOSE": 87,
+   "RESHAPE": 178,
+   "MEAN": 44,
+   "SQUARED_DIFFERENCE": 20,
+   "RSQRT": 20,
+   "FULLY_CONNECTED": 30,
+   "SLICE": 50,
+   "BATCH_MATMUL": 20,
+   "SOFTMAX": 10,
+   "SQRT": 2,
+   "DIV": 2
+  },
+  "CPU": {
+   "RESHAPE": 40,
+   "TRANSPOSE": 20,
+   "FULLY_CONNECTED": 10
+  }
+ },
+ "jgdyooxzg": {
+  "NPU": {
+   "SUB": 29,
+   "MUL": 83,
+   "TRANSPOSE": 50,
+   "RESHAPE": 218,
+   "DEQUANTIZE": 56,
+   "CONCATENATION": 1,
+   "QUANTIZE": 29,
+   "ADD": 84,
+   "MEAN": 54,
+   "SQUARED_DIFFERENCE": 27,
+   "RSQRT": 27,
+   "BATCH_MATMUL": 24,
+   "SOFTMAX": 12,
+   "LOGISTIC": 13,
+   "SLICE": 2,
+   "SUM": 1,
+   "SQRT": 1,
+   "DIV": 1,
+   "EXP": 1,
+   "GREATER_EQUAL": 1,
+   "SELECT": 1,
+   "GELU": 2,
+   "FULLY_CONNECTED": 1
+  },
+  "CPU": {
+   "CONV_2D": 1,
+   "FULLY_CONNECTED": 77
+  }
+ },
+ "jpyk661lg": {
+  "CPU": {
+   "SUB": 29,
+   "MUL": 83,
+   "DEQUANTIZE": 79,
+   "CONV_2D": 1,
+   "TRANSPOSE": 50,
+   "RESHAPE": 218,
+   "CONCATENATION": 1,
+   "ADD": 84,
+   "MEAN": 54,
+   "SQUARED_DIFFERENCE": 27,
+   "RSQRT": 27,
+   "FULLY_CONNECTED": 78,
+   "BATCH_MATMUL": 24,
+   "SOFTMAX": 12,
+   "LOGISTIC": 13,
+   "SLICE": 2,
+   "SUM": 1,
+   "SQRT": 1,
+   "DIV": 1,
+   "EXP": 1,
+   "GREATER_EQUAL": 1,
+   "SELECT": 1,
+   "GELU": 2
+  }
+ }
+}

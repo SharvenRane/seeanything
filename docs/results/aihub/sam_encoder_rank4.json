@@ -1,0 +1,28 @@
+{
+ "max_abs_diff_vs_upstream": 0.0,
+ "tflite_fp32_vs_torch": 3.2186508178710938e-06,
+ "fp16": {
+  "job": "j5qx33y7p",
+  "inference_ms": 155.9,
+  "peak_memory_mb": 244.432896,
+  "first_load_ms": 341970.455,
+  "warm_load_ms": 479.692,
+  "layers_by_unit": {
+   "NPU": 833
+  }
+ },
+ "w8a8": {
+  "job": "jgl933xeg",
+  "inference_ms": 63.792,
+  "peak_memory_mb": 319.479808,
+  "first_load_ms": 136875.126,
+  "warm_load_ms": 434.675,
+  "layers_by_unit": {
+   "NPU": 764
+  }
+ },
+ "w8a16": {
+  "job": "jgo733r45",
+  "error": "Failed to profile the model: [tflite] Node number 824 (TfLiteQnnDelegate) failed to invoke."
+ }
+}

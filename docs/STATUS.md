@@ -61,7 +61,68 @@ or domains.
 
 ## Numbers
 
-PLACEHOLDER_NUMBERS
+Versions checked live on 2026-11-22: litert-torch 0.10.0 (torch below 2.15, so the image pins torch
+2.14.1 CPU), ai-edge-litert 2.3.0, ai-edge-quantizer 0.10.1 (itself now deprecated in favour of
+litert-quantizer), transformers 5.24.0, onnxruntime 1.32.0, LiteRT Android 2.4.0, CameraX 1.7.0,
+Kotlin 2.4.21 (LiteRT 2.4.0's metadata needs Kotlin 2.3 or later), QAIRT qnn-runtime 2.52.0
+(LiteRT pins QAIRT 2.52.1), qai-hub 0.58.0. ExecuTorch was not evaluated in phase 1.
+
+### On a Snapdragon 8 Gen 3 (cloud Samsung Galaxy S24, Qualcomm AI Hub, TFLite + QNN delegate)
+
+Per inference estimates from AI Hub profile jobs on our exact .tflite files. "NPU n" is how many
+layers ran on the HTP.
+
+| graph | precision | compute unit | ms | layers | verdict vs deep check |
+|---|---|---|---|---|---|
+| OWL-ViT image tower | w8a8 | NPU | **9.69** | NPU 715 | detector p50 go (25 ms or less) |
+| OWL-ViT image tower | fp16 | NPU | **24.41** | NPU 790 | detector p50 go, just |
+| OWL-ViT image tower | w8a16 | NPU | 8,268.8 | NPU 718, CPU 78 (all FC ops) | no go on this path |
+| OWL-ViT text tower | fp16 | NPU | **1.26** | NPU 742 | runtime prompt go (switch well under 150 ms) |
+| OWL-ViT text tower | w8a16, w8a8 | NPU | failed (runtime error) | | not used |
+| MobileSAM encoder | fp16 | NPU | 198.83 | NPU 753, CPU 70 | too slow for every frame |
+| MobileSAM encoder, rank 4 partition | fp16 | NPU | 155.90 | NPU 833 | too slow for every frame |
+| MobileSAM encoder, rank 4 partition | w8a8 | NPU | 63.79 | NPU 764 | fast, but INT8 encoders lose accuracy |
+| MobileSAM encoder | w8a8 / w8a16 | NPU | 1,072.1 / failed | | not used |
+| MobileSAM box decoder | fp16 | NPU | **4.05** | NPU 411 | mask per object go (8 ms or less) |
+| MobileSAM box decoder | w8a8 | NPU | 1.78 | NPU 370 | fast; accuracy see on device drift |
+| MobileSAM box decoder | w8a16 | NPU | 618.68 | CPU 397 | no go |
+| all four graphs | fp16 / fp32 | GPU | 7 to 580 | almost all CPU | GPU delegate rejected them |
+| OWL-ViT image / text, SAM encoder / decoder | int8dyn | CPU | 185.1 / 1.78 / 292.2 / 11.9 | CPU | CPU fallback numbers |
+| OWL-ViT image / text, SAM encoder / decoder | fp32 | CPU | 575.6 / 7.39 / 545.0 / 24.1 | CPU | |
+
+Reading: the license clean detector meets the deep check's detector line on the NPU (9.7 ms in
+w8a8, 24.4 ms in FP16) and a new word costs about 1.3 ms of text tower. Masks are the problem: the
+decoder is fast (4 ms per object), but the encoder costs 156 ms per frame in FP16 even with every
+layer on the NPU. A rough end to end budget with the w8a8 detector, the FP16 encoder every third
+frame and 4 objects: about 10 + 156 / 3 + 4 x 4 = 78 ms of model time per frame, about 13 fps
+before preprocessing and drawing; without masks the detector alone allows well over 30 fps. These
+are AI Hub estimates of the TFLite QNN delegate, not app measurements.
+
+### Desktop CPU sanity numbers (build server, AMD Ryzen 7 9700X, Docker capped at 7 CPUs)
+
+p50 ms per inference, `toolkit/.../bench.py`, LiteRT through `ai_edge_litert` (XNNPACK), ONNX
+Runtime CPU for the FP32 .onnx fallback, PyTorch for the reference.
+
+| graph | runtime | precision | MB | 1 thread | 4 threads | 8 threads |
+|---|---|---|---|---|---|---|
+| owl_image | PyTorch | fp32 | | 841.4 | 324.9 | 250.6 |
+| owl_image | ONNX Runtime | fp32 | 358 | 418.1 | 140.7 | 143.7 |
+| owl_image | LiteRT | fp32 | 358.2 | 425.3 | 126.7 | 113.1 |
+| owl_image | LiteRT | fp16 | 180.5 | 418.4 | 140.7 | 102.1 |
+| owl_image | LiteRT | int8dyn | 92.6 | 169.0 | 51.4 | 41.7 |
+| owl_image | LiteRT | w8a16 | 93.1 | 12,952 | 12,872 | 12,302 |
+| owl_image | LiteRT | w8a8 | 92.3 | 759.3 | 682.1 | 645.4 |
+| owl_text | LiteRT | fp32 / fp16 / int8dyn | 254 / 127 / 65 | 7.5 / 7.9 / 2.0 | 4.5 / 4.0 / 1.1 | 3.8 / 3.6 / 1.2 |
+| sam_encoder | PyTorch | fp32 | | 945.0 | 402.5 | 323.4 |
+| sam_encoder | LiteRT | fp32 / fp16 / int8dyn | 28.1 / 16.8 / 11.3 | 387 / 387 / 309 | 134 / 134 / 155 | 113 / 113 / 128 |
+| sam_encoder | LiteRT | w8a16 / w8a8 | 9.3 / 7.9 | 9,977 / 628 | 9,951 / 547 | 9,918 / 543 |
+| sam_decoder | LiteRT | fp32 / fp16 / int8dyn | 24.8 / 16.7 / 12.8 | 25.1 / 24.9 / 12.9 | 7.6 / 8.8 / 5.7 | 5.6 / 5.6 / 3.4 |
+| sam_decoder | LiteRT | w8a16 / w8a8 | 8.8 / 6.7 | 539 / 96 | 542 / 92 | 541 / 91 |
+
+Static INT8 graphs run on reference kernels on x86 (w8a16 is 30 to 100 times slower than FP32
+there), which is a desktop artifact, not a phone number. Full table: `docs/results/bench.md`.
+
+PLACEHOLDER_DRIFT
 
 ## What is stubbed or not done
 

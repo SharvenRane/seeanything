@@ -1,0 +1,14 @@
+{
+ "owl": {
+  "images": 3,
+  "max_abs_logit_diff": 3.814697265625e-06,
+  "max_abs_box_diff": 0.0,
+  "pass": true
+ },
+ "sam": {
+  "images": 3,
+  "max_abs_embedding_diff": 1.2814998626708984e-06,
+  "max_abs_mask_logit_diff": 1.52587890625e-05,
+  "pass": true
+ }
+}
