@@ -72,7 +72,8 @@ AI Hub profiles on the cloud S24 (Snapdragon 8 Gen 3, TFLite QNN delegate, burst
 |---|---|---|
 | `owl_image_fp16` (float input, phase 1) | 24.41 | NPU 790 |
 | `owl_image_fp16i8` | 25.53 | NPU 792, CPU 1 (the input cast) |
-| `edgetam_encoder_fp16i8` | **19.53** | NPU 408, CPU 1 (the input cast); the float input `edgetam_encoder_fp16` is not profiled yet |
+| `edgetam_encoder_fp16i8` | **19.53** | NPU 408, CPU 1 (the input cast) |
+| `edgetam_encoder_fp16` (float input, the recipe's file) | **16.58** | NPU 406 |
 | `edgetam_decoder_fp16d` (one box) | **5.50** | NPU 437 |
 | `edgetam_decoder_fp16` (one box, no switch) | 5.16 | NPU 409 |
 | `edgetam_decoder_fp16b4n` (4 boxes, no switch) | 48.94 | NPU 449 |
