@@ -48,9 +48,10 @@ for r in "${RECIPES[@]}"; do
     done
   done
 done
-[ -f "$(dirname "$0")/../MODELS.md" ] && "$ADB" -s "$SERIAL" push "$(dirname "$0")/../MODELS.md" "$DEST/models/" >/dev/null
+if [ -f "$(dirname "$0")/../MODELS.md" ]; then "$ADB" -s "$SERIAL" push "$(dirname "$0")/../MODELS.md" "$DEST/models/" >/dev/null; fi
 if [ -n "$FRAMES" ]; then
   for f in "$FRAMES"/*.jpg "$FRAMES"/*.png; do
-    [ -f "$f" ] && "$ADB" -s "$SERIAL" push "$f" "$DEST/frames/" >/dev/null && echo "frame $(basename "$f")"
+    if [ -f "$f" ]; then "$ADB" -s "$SERIAL" push "$f" "$DEST/frames/" >/dev/null; echo "frame $(basename "$f")"; fi
   done
 fi
+exit 0
