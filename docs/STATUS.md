@@ -208,7 +208,9 @@ is sideloaded and can be removed afterwards with `adb uninstall io.github.sharve
 4. Run, from the repo root in Git Bash, with the owner's go for that run:
    `SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan full --frames spike/bundle/frames`
    The script installs the APK, grants the camera permission, pushes the fp16, w8a8 and int8dyn
-   recipes and the frames, keeps the screen on, and runs 60 s each: npu/fp16 camera, npu/fp16
+   recipes and the frames, keeps the screen on, warms up each NPU recipe once (the first NPU load
+   compiles every graph on the phone and LiteRT caches it; up to 15 minutes, AI Hub saw 342 s for
+   the SAM encoder), and then runs 60 s each: npu/fp16 camera, npu/fp16
    images (masks always exercised), npu/fp16 camera with the mask encoder every third frame,
    npu/w8a8 camera, gpu/fp16 camera, cpu/int8dyn camera; then a 600 s npu/fp16 soak with masks
    every third frame and a word switch every 30 s, with 90 s cool downs between runs. Results go

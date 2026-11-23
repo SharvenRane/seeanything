@@ -83,6 +83,22 @@ if a shell dumpsys window | grep -q -E "mDreamingLockscreen=true|mShowingLockscr
   echo "the phone is locked: unlock it on the device, then press enter"; read -r _
 fi
 
+# Warm up: the first NPU load compiles each graph on the phone (AI Hub saw 342 s for the SAM encoder),
+# and LiteRT caches the result in the app's cache dir. Do it once per NPU recipe before any timing.
+for VAR in $(for r in $RUNS; do case "$r" in npu:*) echo "$r" | cut -d: -f2 ;; esac; done | sort -u); do
+  echo "== warm up npu/$VAR (on device compilation, up to 15 minutes)"
+  a shell am force-stop $PKG
+  a logcat -c
+  a shell "am start -W -n $PKG/.MainActivity --es backend npu --es variant $VAR --es words 'cup' --ez selftest true" >/dev/null
+  t0=$(date +%s)
+  until a logcat -d -s seeanything | grep -q -E "SELFTEST_DONE|SEEANYTHING_ERROR"; do
+    [ $(( $(date +%s) - t0 )) -lt 900 ] || { echo "warm up timed out"; break; }
+    sleep 10
+  done
+  a logcat -d -s seeanything | grep -E "loaded|failed|pipeline ready" > "$OUT/warmup_npu_${VAR}.txt" || true
+  echo "warm up took $(( $(date +%s) - t0 )) s"; cat "$OUT/warmup_npu_${VAR}.txt" | cut -c1-200
+done
+
 # camera runs: everyday objects to put in front of the phone (cup, bottle, book, phone, keys, a plant)
 SWITCH="cup|bottle|book|keys,phone|potted plant|cup,bottle,book"
 # image runs: words that exist in the pushed COCO frames, so the mask stages are always measured
