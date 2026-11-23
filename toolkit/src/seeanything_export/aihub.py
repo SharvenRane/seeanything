@@ -88,9 +88,16 @@ def cmd_profile(a) -> None:
     dev = device()
     uploaded: dict[str, object] = {}
     graphs = a.graphs.split(",")
-    for unit, variants in PLAN.items():
+    # --files names exact file stems (graph_variant) to profile on the NPU only, for the speed variants
+    plan = {"npu": sorted({s.rsplit("_", 1)[1] for s in a.files.split(",")})} if a.files else PLAN
+    wanted = set(a.files.split(",")) if a.files else None
+    if wanted:
+        graphs = sorted({s.rsplit("_", 1)[0] for s in wanted})
+    for unit, variants in plan.items():
         for v in variants:
             for g in graphs:
+                if wanted and f"{g}_{v}" not in wanted:
+                    continue
                 key = f"{g}|{v}|{unit}"
                 if key in jobs:
                     continue
@@ -306,6 +313,7 @@ def main(argv=None) -> None:
         p.add_argument("--ann", default="/data/annotations/instances_val2017.json")
         p.add_argument("--images", default="/data/val2017")
         p.add_argument("--jobs", default="")
+        p.add_argument("--files", default="", help="profile: exact file stems, NPU only")
         p.add_argument("--n-owl", type=int, default=30)
         p.add_argument("--n-sam", type=int, default=12)
         p.add_argument("--boxes-per-image", type=int, default=4)

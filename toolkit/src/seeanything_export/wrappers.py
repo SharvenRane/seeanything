@@ -175,3 +175,131 @@ def load_mobilesam(checkpoint: str, device: str = "cpu", rank4: bool = False):
             if isinstance(m, TinyViTBlock):
                 m.forward = types.MethodType(_tinyvit_block_forward_4d, m)
     return sam.eval().to(device)
+
+
+# ---------------------------------------------------------------- speed variants (2026-11-23)
+#
+# Byte pixels: the app feeds camera bytes straight in. The graph input is int8 NHWC holding
+# (byte - 128), and the graph itself turns that into the 0..1 floats the wrapped module expects, so
+# the phone writes 1 byte per channel instead of a 4 byte float and does no float math per pixel.
+# The .io.json sidecar declares this input as int8 with scale 1/255 and zero point -128, which is the
+# exact same mapping, so the app's generic int8 path (a 256 entry lookup table) packs it.
+
+PIXEL_SCALE = 1.0 / 255.0
+PIXEL_ZERO_POINT = -128
+
+
+class BytePixels(nn.Module):
+    """int8 NHWC (byte - 128) -> float 0..1 -> the wrapped image module."""
+
+    def __init__(self, inner: nn.Module):
+        super().__init__()
+        self.inner = inner
+
+    def forward(self, pixels: torch.Tensor):
+        x = (pixels.to(torch.float32) + 128.0) * PIXEL_SCALE
+        return self.inner(x)
+
+
+MAX_BOXES = 4  # boxes per batched decoder call; unused rows are padded and their masks ignored
+
+
+class SamBoxDecoderBatch(SamBoxDecoder):
+    """MobileSAM box decoder for MAX_BOXES boxes in one call: embeddings [1, 256, 64, 64] written
+    once, boxes [B, 4] -> mask_logits [B, 256, 256], iou [B]. SAM's predict_masks repeats the image
+    embedding per prompt itself, so every row is the single box result."""
+
+    def forward(self, embeddings: torch.Tensor, boxes: torch.Tensor):
+        b = boxes.shape[0]
+        pts = (boxes.reshape(b, 2, 2) + 0.5) / float(SAM_SIZE)
+        sparse = self.pe.pe_layer._pe_encoding(pts) + self.corner
+        masks, iou = self.dec.predict_masks(
+            image_embeddings=embeddings,
+            image_pe=self.image_pe,
+            sparse_prompt_embeddings=sparse,
+            dense_prompt_embeddings=self.dense,
+        )
+        return masks[:, 0], iou[:, 0]
+
+
+# EdgeTAM (facebookresearch/EdgeTAM, Apache 2.0 code and checkpoint) in image mode: the SAM 2 image
+# predictor path with EdgeTAM's RepViT M1 backbone. Unlike SAM 1 the input is a plain squash resize to
+# 1024 x 1024 (SAM2Transforms), normalised with the ImageNet mean and std, and box corners are given in
+# that squashed 1024 frame. The low resolution masks [256, 256] cover the whole squashed frame.
+#
+#   encoder   pixels NHWC float [1, 1024, 1024, 3] in 0..1
+#             -> image_embed [1, 256, 64, 64], high_res_0 [1, 32, 256, 256], high_res_1 [1, 64, 128, 128]
+#   decoder   image_embed, high_res_0, high_res_1, boxes [B, 4] (x0, y0, x1, y1 in the squashed 1024 frame)
+#             -> mask_logits [B, 256, 256], iou [B]
+
+EDGETAM_MEAN = (0.485, 0.456, 0.406)
+EDGETAM_STD = (0.229, 0.224, 0.225)
+
+
+class EdgeTamEncoder(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.m = model
+        self.register_buffer("mean", torch.tensor(EDGETAM_MEAN).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor(EDGETAM_STD).view(1, 3, 1, 1))
+
+    def forward(self, pixels: torch.Tensor):
+        x = pixels.permute(0, 3, 1, 2)
+        x = (x - self.mean) / self.std
+        out = self.m.forward_image(x)  # also applies conv_s0 and conv_s1 to the two high res levels
+        fpn = out["backbone_fpn"]
+        emb = fpn[-1]
+        if self.m.directly_add_no_mem_embed:
+            emb = emb + self.m.no_mem_embed.reshape(1, -1, 1, 1)
+        return emb, fpn[0], fpn[1]
+
+
+class EdgeTamBoxDecoder(nn.Module):
+    """Box prompts only, single mask output, same as SAM2ImagePredictor.predict(box=..., multimask_output=False).
+
+    The prompt encoder's label lookups (corner labels 2 and 3, plus the padding point SAM 2 appends
+    when no box tensor is given) are constants, so they are folded into buffers here; only the corner
+    positional encoding depends on the input."""
+
+    def __init__(self, model):
+        super().__init__()
+        pe = model.sam_prompt_encoder
+        self.pe = pe
+        self.dec = model.sam_mask_decoder
+        const = torch.stack([pe.point_embeddings[2].weight[0], pe.point_embeddings[3].weight[0],
+                             pe.not_a_point_embed.weight[0]])
+        self.register_buffer("const", const.unsqueeze(0).detach().clone())  # [1, 3, 256]
+        self.register_buffer("dense", pe.no_mask_embed.weight.reshape(1, -1, 1, 1)
+                             .expand(1, -1, *pe.image_embedding_size).detach().clone())
+        self.register_buffer("image_pe", pe.get_dense_pe().detach().clone())
+        self.size = float(pe.input_image_size[0])
+
+    def forward(self, image_embed: torch.Tensor, high_res_0: torch.Tensor, high_res_1: torch.Tensor,
+                boxes: torch.Tensor):
+        b = boxes.shape[0]
+        pts = (boxes.reshape(b, 2, 2) + 0.5) / self.size
+        corner = self.pe.pe_layer._pe_encoding(pts)  # [B, 2, 256]
+        pad = torch.zeros_like(corner[:, :1])  # the padding point's encoding is zeroed upstream
+        sparse = torch.cat([corner, pad], dim=1) + self.const
+        masks, iou, _, _ = self.dec(
+            image_embeddings=image_embed,
+            image_pe=self.image_pe,
+            sparse_prompt_embeddings=sparse,
+            dense_prompt_embeddings=self.dense,
+            multimask_output=False,
+            repeat_image=True,
+            high_res_features=[high_res_0, high_res_1],
+        )
+        return masks[:, 0], iou[:, 0]
+
+
+def load_edgetam(repo: str, device: str = "cpu"):
+    """EdgeTAM from a clone of facebookresearch/EdgeTAM (its sam2 package plus checkpoints/edgetam.pt).
+    build_sam2's default overrides turn on dynamic multimask via stability, as the image predictor uses."""
+    import sys
+
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
+    from sam2.build_sam import build_sam2
+
+    return build_sam2("configs/edgetam.yaml", f"{repo}/checkpoints/edgetam.pt", device=device).eval()
