@@ -267,10 +267,16 @@ def cmd_merge(a) -> None:
     R = pickle.loads((work / f"ref_{a.n}.pkl").read_bytes())
     ids = R["ids"]
     coco = Coco(a.ann, a.images)
-    targets = [t for t in a.targets.split(",") if list(work.glob(f"{t}_*of*.pkl"))]
+    import re
+
+    def shard_files(t):  # exact "<target>_<k>of<n>.pkl"; w8a16 must not pick up w8a16_alldec
+        pat = re.compile(rf"^{re.escape(t)}_(\d+)of(\d+)\.pkl$")
+        return sorted(p for p in work.glob("*.pkl") if pat.match(p.name))
+
+    targets = [t for t in a.targets.split(",") if shard_files(t)]
     T = {}
     for t in targets:
-        parts = [pickle.loads(p.read_bytes()) for p in sorted(work.glob(f"{t}_*of*.pkl"))]
+        parts = [pickle.loads(p.read_bytes()) for p in shard_files(t)]
         m = {"dets": {}, "iso": {}, "gt": {}, "pipe": {}, "sec": {"owl": 0.0, "sam": 0.0}, "images": 0, "text_cos": parts[0]["text_cos"]}
         for p in parts:
             for k in ("dets", "iso", "gt", "pipe"):
