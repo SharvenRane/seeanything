@@ -13,6 +13,27 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 
+/**
+ * HTP power vote for the Qualcomm NPU, applied by the dispatch library at run time (LiteRT options
+ * reference: htp_performance_mode is a dispatch phase option, so cached compiled graphs stay valid).
+ * Without any Qualcomm options LiteRT logs "Null Qualcomm options" and runs in the default mode.
+ */
+enum class NpuPerf(val mode: CompiledModel.QualcommOptions.HtpPerformanceMode) {
+    BURST(CompiledModel.QualcommOptions.HtpPerformanceMode.BURST),
+    SUSTAINED(CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE),
+    HIGH(CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE),
+    DEFAULT(CompiledModel.QualcommOptions.HtpPerformanceMode.DEFAULT);
+
+    companion object {
+        fun parse(s: String?): NpuPerf = when (s?.lowercase()) {
+            "sustained", "sustained_high_performance" -> SUSTAINED
+            "high", "high_performance" -> HIGH
+            "default" -> DEFAULT
+            else -> BURST
+        }
+    }
+}
+
 enum class Backend { NPU, GPU, CPU;
     companion object {
         fun parse(s: String?): Backend = when (s?.lowercase()) {
@@ -113,14 +134,20 @@ class LiteRtModel private constructor(
             return Pair(list("inputs"), list("outputs"))
         }
 
-        fun load(ctx: Context, path: String, requested: Backend, cpuThreads: Int = 4): LiteRtModel {
+        fun load(ctx: Context, path: String, requested: Backend, cpuThreads: Int = 4, npuPerf: NpuPerf = NpuPerf.BURST): LiteRtModel {
             val (inSpec, outSpec) = ioSpec(path)
             val notes = ArrayList<String>()
             for (b in chain(requested)) {
                 val t0 = System.nanoTime()
                 try {
                     val opts = when (b) {
-                        Backend.NPU -> CompiledModel.Options(Accelerator.NPU).disableAutoFallbackToCpu()
+                        Backend.NPU -> CompiledModel.Options(Accelerator.NPU).disableAutoFallbackToCpu().also {
+                            // log level ERROR keeps real QNN errors in logcat and drops the per call info lines
+                            it.qualcommOptions = CompiledModel.QualcommOptions(
+                                htpPerformanceMode = npuPerf.mode,
+                                logLevel = CompiledModel.QualcommOptions.LogLevel.ERROR,
+                            )
+                        }
                         Backend.GPU -> CompiledModel.Options(Accelerator.GPU).disableAutoFallbackToCpu()
                         Backend.CPU -> CompiledModel.Options(Accelerator.CPU).also {
                             it.cpuOptions = CompiledModel.CpuOptions(cpuThreads, null, null)
@@ -129,7 +156,7 @@ class LiteRtModel private constructor(
                     val m = CompiledModel.create(path, opts, env(ctx, b == Backend.NPU))
                     val ms = (System.nanoTime() - t0) / 1e6
                     val name = path.substringAfterLast('/')
-                    Log.i(TAG, "loaded $name on $b in ${"%.0f".format(ms)} ms")
+                    Log.i(TAG, "loaded $name on $b in ${"%.0f".format(ms)} ms" + if (b == Backend.NPU) ", htp $npuPerf" else "")
                     return LiteRtModel(name, m, b, ms, notes, inSpec, outSpec)
                 } catch (e: Throwable) {
                     val msg = "$b failed: ${e.javaClass.simpleName}: ${e.message}"

@@ -36,6 +36,7 @@ import io.github.sharvenrane.seeanything.pipeline.FrameResult
 import io.github.sharvenrane.seeanything.pipeline.ModelStore
 import io.github.sharvenrane.seeanything.pipeline.Pipeline
 import io.github.sharvenrane.seeanything.runtime.Backend
+import io.github.sharvenrane.seeanything.runtime.NpuPerf
 import io.github.sharvenrane.seeanything.ui.OverlayView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Intent extras (all optional):
  *   backend      npu | gpu | cpu                 (default npu, falls back npu -> gpu -> cpu)
+ *   npu_perf     burst | sustained | high | default   (HTP power mode, default burst)
  *   variant      fp32 | fp16 | int8dyn | w8a16 | w8a8   (default by backend, see ModelStore)
  *   words        comma separated words            (default "cup")
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
@@ -75,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private val backend by lazy { Backend.parse(args.getString("backend") ?: "npu") }
     private val variant by lazy { args.getString("variant") ?: ModelStore.defaultVariant(backend) }
     private val source by lazy { args.getString("source") ?: "camera" }
+    private val npuPerf by lazy { NpuPerf.parse(args.getString("npu_perf")) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -150,7 +153,7 @@ class MainActivity : AppCompatActivity() {
             val dir = "tokenizer"
             val tok = ClipTokenizer.fromText(assets.open("$dir/vocab.json").bufferedReader().readText(),
                 assets.open("$dir/merges.txt").bufferedReader().readText())
-            val p = Pipeline(this, store, backend, variant, tok, masksOn = args.getBoolean("masks", true),
+            val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true),
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
             val textMs = p.setWords(words)
@@ -236,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (t < b.cfg.durationS) return false
         val extra = JSONObject()
-            .put("backend_requested", backend.name).put("variant", variant).put("source", source)
+            .put("backend_requested", backend.name).put("npu_perf", npuPerf.name.lowercase()).put("variant", variant).put("source", source)
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)

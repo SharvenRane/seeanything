@@ -11,6 +11,7 @@ import io.github.sharvenrane.seeanything.core.OwlPost
 import io.github.sharvenrane.seeanything.core.TextCache
 import io.github.sharvenrane.seeanything.runtime.Backend
 import io.github.sharvenrane.seeanything.runtime.LiteRtModel
+import io.github.sharvenrane.seeanything.runtime.NpuPerf
 import java.io.File
 
 /** Where the exported files live on the device and which precision each backend loads by default. */
@@ -75,6 +76,7 @@ class Pipeline(
     val store: ModelStore,
     val backend: Backend,
     val variant: String,
+    val npuPerf: NpuPerf = NpuPerf.BURST,
     private val tokenizer: ClipTokenizer,
     private val prompt: String = "a photo of a {}",
     var masksOn: Boolean = true,
@@ -82,13 +84,13 @@ class Pipeline(
     var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
 ) : Detector, AutoCloseable {
-    override val description get() = "OWL-ViT B/32 + MobileSAM, $variant, requested $backend"
+    override val description get() = "OWL-ViT B/32 + MobileSAM, $variant, requested $backend, htp $npuPerf"
 
     private val files = store.recipe(variant)
-    val owlImage = LiteRtModel.load(ctx, store.file("owl_image", files.getValue("owl_image")).path, backend)
-    val owlText = LiteRtModel.load(ctx, store.file("owl_text", files.getValue("owl_text")).path, backend)
-    val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", files.getValue("sam_encoder")).path, backend)
-    val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", files.getValue("sam_decoder")).path, backend)
+    val owlImage = LiteRtModel.load(ctx, store.file("owl_image", files.getValue("owl_image")).path, backend, npuPerf = npuPerf)
+    val owlText = LiteRtModel.load(ctx, store.file("owl_text", files.getValue("owl_text")).path, backend, npuPerf = npuPerf)
+    val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", files.getValue("sam_encoder")).path, backend, npuPerf = npuPerf)
+    val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", files.getValue("sam_decoder")).path, backend, npuPerf = npuPerf)
 
     private val cache = TextCache()
     @Volatile private var words: List<String> = emptyList()
