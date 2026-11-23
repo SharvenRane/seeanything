@@ -92,24 +92,26 @@ def fp16_recipe():
     return rm.get_quantization_recipe()
 
 
-def static_recipe(act_bits: int):
-    """static_wi8_ai{8,16} for every supported op, except CONCATENATION, which stays float.
+def static_recipe(act_bits: int, float_ops: tuple[str, ...] = ()):
+    """static_wi8_ai{8,16} for every supported op, except CONCATENATION (and any float_ops), which stay float.
 
     ai-edge-quantizer 0.10.1 crashes on the ViT class token concatenation ("Ranks of scales (4) and
     zps (4) must be the same as the tensor rank (3)"); that concat runs once per image, so leaving it
-    float costs one dequantize and one quantize.
+    float costs one dequantize and one quantize. float_ops names TFLOperationName members to keep
+    float as well (used by the mask model experiments, see FLOAT_OPS).
     """
     from ai_edge_quantizer import algorithm_manager, qtyping, recipe_manager
 
     rm = recipe_manager.RecipeManager()
     rm.add_static_config(regex=".*", operation_name=qtyping.TFLOperationName.ALL_SUPPORTED,
                          activation_num_bits=act_bits, weight_num_bits=8)
-    rm.add_quantization_config(regex=".*", operation_name=qtyping.TFLOperationName.CONCATENATION,
-                               algorithm_key=algorithm_manager.AlgorithmName.NO_QUANTIZE)
+    for op in ("CONCATENATION", *float_ops):
+        rm.add_quantization_config(regex=".*", operation_name=qtyping.TFLOperationName[op],
+                                   algorithm_key=algorithm_manager.AlgorithmName.NO_QUANTIZE)
     return rm.get_quantization_recipe()
 
 
-def quantize(fp32: Path, variant: str, calib: list[tuple] | None, out: Path) -> None:
+def quantize(fp32: Path, variant: str, calib: list[tuple] | None, out: Path, float_ops: tuple[str, ...] = ()) -> None:
     from ai_edge_quantizer import calibrator, quantizer, recipe
 
     t0 = time.time()
@@ -119,9 +121,9 @@ def quantize(fp32: Path, variant: str, calib: list[tuple] | None, out: Path) -> 
     elif variant == "int8dyn":
         qt.load_quantization_recipe(recipe.dynamic_wi8_afp32())
     elif variant == "w8a16":
-        qt.load_quantization_recipe(static_recipe(16))
+        qt.load_quantization_recipe(static_recipe(16, float_ops))
     elif variant == "w8a8":
-        qt.load_quantization_recipe(static_recipe(8))
+        qt.load_quantization_recipe(static_recipe(8, float_ops))
     else:
         raise ValueError(variant)
     if qt.need_calibration:
@@ -251,6 +253,12 @@ def main(argv=None) -> None:
         info["owl"] = export_owl(out, a.calib, a.n_calib, variants)
     if a.what in ("sam", "all"):
         info["sam"] = export_sam(out, Path(a.work), a.calib, a.n_calib, variants)
+    # IO sidecars: the app needs scale and zero point to feed integer I/O models (LiteRT's Kotlin
+    # TensorType exposes the element type but not the quantization parameters)
+    from .runtimes import io_spec
+
+    for p in sorted(out.glob("*.tflite")):
+        (out / (p.stem + ".io.json")).write_text(json.dumps(io_spec(p), indent=1))
     info["files"] = {p.name: p.stat().st_size for p in sorted(out.glob("*")) if p.is_file()}
     (out / f"export_{a.what}.json").write_text(json.dumps(info, indent=1))
     log("done")

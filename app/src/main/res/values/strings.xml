@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">seeanything</string>
+    <string name="hint_words">type a word, or several separated by commas</string>
+</resources>

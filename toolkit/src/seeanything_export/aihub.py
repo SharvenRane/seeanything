@@ -147,8 +147,10 @@ def _run_on_device(h, path: Path, unit: str, inputs: list[tuple], name: str, cac
         k = len([n for n in z.files if n.startswith("o0_")])
         nout = len({n.split("_")[0] for n in z.files})
         return [[z[f"o{j}_{i}"] for j in range(nout)] for i in range(k)]
-    in_names, out_names, _ = tflite_io(path)
-    data = {n: [np.ascontiguousarray(s[j]) for s in inputs] for j, n in enumerate(in_names)}
+    in_names, out_names, runner = tflite_io(path)
+    # quantize float inputs exactly as the app does for integer I/O models (w8a16, w8a8)
+    prepped = [runner.prepare(*s) for s in inputs]
+    data = {n: [p[k] for p in prepped] for n, k in zip(in_names, runner.inputs)}
     model = h.upload_model(str(path))
     job = h.submit_inference_job(model, device(), inputs=data, profile=False, name=f"seeanything drift {name}",
                                  options=f"--compute_unit {unit}")
@@ -165,7 +167,8 @@ def _run_on_device(h, path: Path, unit: str, inputs: list[tuple], name: str, cac
     if None in order:
         log(f"  output names {keys} did not match {out_names}; using returned order")
         order = keys
-    outs = [[np.asarray(res[k][i]) for k in order] for i in range(len(inputs))]
+    outs = [runner.finish(dict(zip(runner.outputs, [np.asarray(res[k][i]) for k in order])))
+            for i in range(len(inputs))]
     np.savez(f, **{f"o{j}_{i}": outs[i][j] for i in range(len(outs)) for j in range(len(order))})
     return outs
 
@@ -217,14 +220,15 @@ def cmd_drift(a) -> None:
                           for b in boxes])
 
     result = {"device": DEVICE, "n_owl_images": len(ids), "n_sam_images": len(sam_ids), "targets": {}}
-    for unit, v in [tuple(t.split(":")) for t in a.targets.split(",")]:
+    for unit, v, tv in [tuple(t.split(":")) for t in a.targets.split(",")]:
         tag = f"{v}_{unit}"
         log(f"target {tag}")
         r = {}
         try:
-            txt = _run_on_device(h, models / f"owl_text_{v}.tflite", unit, [(prompts[k:k + 1],) for k in range(len(prompts))],
-                                 f"owl_text_{tag}", cache)
-            te = np.concatenate([o[0].reshape(1, -1) for o in txt])
+            txt = _run_on_device(h, models / f"owl_text_{tv}.tflite", unit, [(prompts[k:k + 1],) for k in range(len(prompts))],
+                                 f"owl_text_{tv}_{unit}", cache)
+            te = np.concatenate([o[0].reshape(1, -1) for o in txt]).astype(np.float64)
+            te /= np.linalg.norm(te, axis=1, keepdims=True) + 1e-6
             r["text_cos_mean"] = float(np.mean(np.sum(te * te_ref, 1)))
             io = _run_on_device(h, models / f"owl_image_{v}.tflite", unit, owl_in, f"owl_image_{tag}", cache)
             flips, hard, changes = [], [], 0
@@ -286,7 +290,8 @@ def main(argv=None) -> None:
         p.add_argument("--n-owl", type=int, default=30)
         p.add_argument("--n-sam", type=int, default=12)
         p.add_argument("--boxes-per-image", type=int, default=4)
-        p.add_argument("--targets", default="npu:w8a16,npu:w8a8,gpu:fp16,npu:fp16")
+        p.add_argument("--targets", default="npu:w8a16:fp16,npu:w8a8:fp16,npu:fp16:fp16,gpu:fp16:fp16",
+                       help="unit:image_and_mask_variant:text_variant, comma separated")
     a = ap.parse_args(argv)
     {"devices": cmd_devices, "profile": cmd_profile, "drift": cmd_drift}[a.cmd](a)
 
