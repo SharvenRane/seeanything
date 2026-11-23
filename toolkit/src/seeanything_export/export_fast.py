@@ -127,6 +127,10 @@ def export_all(out: Path, tmp: Path, work: Path, edgetam_repo: str, calib_dir: s
         ("sam_encoder", "fp16i8", BytePixels(SamEncoder(sam)), i8(SAM_SIZE), (0,)),
         ("sam_decoder", "fp16b4", SamBoxDecoderBatch(sam), (s_emb, boxes), ()),
         ("edgetam_encoder", "fp16i8", BytePixels(EdgeTamEncoder(et)), i8(SAM_SIZE), (0,)),
+        # float pixel input, like the old fp16 graphs: on the S24 under LiteRT the byte input graphs fail to
+        # compile for the NPU (their int8 to float CAST is the one op AI Hub placed on CPU, and the app
+        # disables CPU fallback), so this is the file the edgetam recipe loads
+        ("edgetam_encoder", "fp16", EdgeTamEncoder(et), (torch.rand(1, SAM_SIZE, SAM_SIZE, 3),), ()),
         ("edgetam_decoder", "fp16b4", EdgeTamBoxDecoder(et), (*e_emb, boxes), ()),
         # the S24 QNN delegate failed to invoke the batched decoder with the dynamic multimask switch;
         # single box and switch free variants for the NPU
@@ -169,12 +173,15 @@ def check_tflite(out: Path, old: Path, work: Path, edgetam_repo: str, ann: str, 
     e_enc, e_dec = TfliteRunner(out / "edgetam_encoder_fp16i8.tflite"), TfliteRunner(out / "edgetam_decoder_fp16b4.tflite")
     e_dec1 = TfliteRunner(out / "edgetam_decoder_fp16.tflite")  # single box, no dynamic multimask switch
     e_dec1d = TfliteRunner(out / "edgetam_decoder_fp16d.tflite")  # single box with the switch (the app's file)
+    e_encf = TfliteRunner(out / "edgetam_encoder_fp16.tflite")  # float input, the app's file
 
+    enc_diff = []
     owl_diff = {"class_embeds_cos_min": 1.0, "boxes_max_abs": 0.0, "logit_scale_max_abs": 0.0}
     iou = {k2: [] for k2 in ("sam_b4_vs_sam_single", "sam_i8b4_vs_torch", "sam_torch_vs_gt", "sam_i8b4_vs_gt",
                              "edgetam_tflite_vs_torch", "edgetam_torch_vs_gt", "edgetam_tflite_vs_gt",
                              "edgetam_tflite_vs_sam_torch", "edgetam_single_nodyn_vs_torch",
-                             "edgetam_single_nodyn_vs_gt", "edgetam_single_dyn_vs_torch", "edgetam_single_dyn_vs_gt")}
+                             "edgetam_single_nodyn_vs_gt", "edgetam_single_dyn_vs_torch", "edgetam_single_dyn_vs_gt",
+                             "edgetam_float_enc_vs_torch", "edgetam_float_enc_vs_gt")}
     for i in ids:
         img = load_rgb(coco.path(i))
         h, w = img.shape[:2]
@@ -199,6 +206,8 @@ def check_tflite(out: Path, old: Path, work: Path, edgetam_repo: str, ann: str, 
         xe = edgetam_input(img)
         et_ref = ref_eenc(xe)
         et_new = e_enc(to_bytes(xe))
+        et_f = e_encf(np.rint(xe * 255.0).astype(np.float32) / 255.0)
+        enc_diff.append(max(float(np.abs(a2 - b2).max()) for a2, b2 in zip(et_f, et_ref)))
         eb = pad_boxes([edgetam_box(bb, h, w) for bb in gtb])
         me_ref = ref_edec(*et_ref, eb)[0]
         me_new = e_dec(*et_new, eb)[0]
@@ -223,9 +232,13 @@ def check_tflite(out: Path, old: Path, work: Path, edgetam_repo: str, ann: str, 
             m_1d = edgetam_mask(e_dec1d(*et_new, eb[j:j + 1])[0].reshape(LOW, LOW), h, w)
             iou["edgetam_single_dyn_vs_torch"].append(mask_iou(m_1d, m_et))
             iou["edgetam_single_dyn_vs_gt"].append(mask_iou(m_1d, g))
+            m_f = edgetam_mask(e_dec1d(*et_f, eb[j:j + 1])[0].reshape(LOW, LOW), h, w)
+            iou["edgetam_float_enc_vs_torch"].append(mask_iou(m_f, m_et))
+            iou["edgetam_float_enc_vs_gt"].append(mask_iou(m_f, g))
         log(f"image {i}: {len(gtb)} objects")
     summ = {k2: {"n": len(v), "mean": float(np.mean(v)), "p05": float(np.percentile(v, 5))} for k2, v in iou.items() if v}
-    return {"images": len(ids), "owl_fp16i8_vs_fp16": owl_diff, "mask_iou": summ}
+    return {"images": len(ids), "owl_fp16i8_vs_fp16": owl_diff, "edgetam_encoder_fp16_max_abs_vs_torch": max(enc_diff),
+            "mask_iou": summ}
 
 
 def main(argv=None) -> None:

@@ -14,7 +14,7 @@
 #   full   quick + a 600 s soak on npu/fp16 camera, masks every 3rd frame, word switch every 30 s
 #          (about 25 minutes)
 #   retest after the speed fixes, all on the NPU with the FP16 weight recipe in RETEST_VARIANT (default
-#          edgetam: byte pixel OWL-ViT, EdgeTAM masks; fp16i8 = the same with MobileSAM): 60 s camera,
+#          edgetam: float input OWL-ViT fp16, EdgeTAM masks; fp16 = the same detector with MobileSAM): 60 s camera,
 #          60 s images, 60 s camera with masks every 3rd frame, then a 300 s camera soak with masks every
 #          3rd frame (about 15 minutes with warm up and cool downs)
 #

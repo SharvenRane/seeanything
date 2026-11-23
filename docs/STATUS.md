@@ -38,9 +38,19 @@ in every camera run, `owl_image` p50 108 ms, `sam_encoder` 609 ms, `sam_decoder_
    the inference thread (display priority) only writes tensors and runs models. A waiting frame is
    replaced by a newer one, so latency never grows; `frames_dropped` is in the bench JSON.
 5. **EdgeTAM masks** (Apache 2.0 code and checkpoint, `MODELS.md`). New NPU default recipe `edgetam`:
-   `owl_image_fp16i8`, `owl_text_fp16`, `edgetam_encoder_fp16i8`, `edgetam_decoder_fp16d`. MobileSAM stays
-   selectable as `variant=fp16i8` (same detector, byte pixel MobileSAM encoder, single box decoder), and
-   the old float input files stay as `variant=fp16`.
+   `owl_image_fp16`, `owl_text_fp16`, `edgetam_encoder_fp16`, `edgetam_decoder_fp16d`, all float input,
+   packed into the reused float buffers on the camera thread. MobileSAM stays selectable as `variant=fp16`
+   (same detector, with the app side fixes above). `variant=fp16i8` (byte input graphs) is experimental.
+
+**Byte input graphs do not compile on the phone (first retest, 2026-11-23).** Under LiteRT on the S24,
+`owl_image_fp16i8` and `edgetam_encoder_fp16i8` both log `NPU failed: LiteRtException: Failed to compile
+model` during warm up, while the float input graphs compile. Likely cause: the graph starts with a plain
+int8 to float32 `CAST` (an int8 tensor with no quantization parameters). It is the one layer AI Hub
+put on CPU for both files (`aihub layers`: CPU `CAST` 1, everything else NPU), and the app disables CPU
+fallback, so LiteRT's Qualcomm plugin has nothing to run it on. Untested idea for later: declare the
+input as a real quantized int8 tensor (scale 1/255, zero point minus 128) followed by `DEQUANTIZE`,
+which the HTP does take (the w8a8 graphs start that way and compile). Until then the float path is the
+only NPU path; the lookup table packing still serves the w8a8 recipe.
 
 Export and checks ran on the build server (`toolkit/.../export_fast.py`, report in
 `/srv/mistiq/agent/seeanything-dev/out/fast/report.json`):
@@ -49,6 +59,7 @@ Export and checks ran on the build server (`toolkit/.../export_fast.py`, report 
 |---|---|
 | EdgeTAM wrappers vs the upstream `SAM2ImagePredictor` (PyTorch, 3 images) | embedding max diff 2.2e-5, mask logit max diff 1.2e-4 |
 | MobileSAM 4 box decoder vs single box decoder (PyTorch) | max diff 2.9e-4 |
+| `edgetam_encoder_fp16` (float input, the recipe's file) vs PyTorch | max abs feature diff 0.018 (FP16 weights), mask IoU mean 0.9992, vs ground truth 0.830 |
 | `owl_image_fp16i8` vs `owl_image_fp16` (LiteRT CPU, 12 COCO images) | class embedding cosine at least 0.9999999, box max diff 1.0e-4 |
 | MobileSAM byte pixel encoder vs PyTorch, mask IoU (43 objects) | mean 0.9997 |
 | EdgeTAM `fp16d` LiteRT vs EdgeTAM PyTorch, mask IoU | mean 0.999, 5th percentile 0.997 |
@@ -59,8 +70,9 @@ AI Hub profiles on the cloud S24 (Snapdragon 8 Gen 3, TFLite QNN delegate, burst
 
 | graph | ms | layers |
 |---|---|---|
+| `owl_image_fp16` (float input, phase 1) | 24.41 | NPU 790 |
 | `owl_image_fp16i8` | 25.53 | NPU 792, CPU 1 (the input cast) |
-| `edgetam_encoder_fp16i8` | **19.53** | NPU 408, CPU 1 |
+| `edgetam_encoder_fp16i8` | **19.53** | NPU 408, CPU 1 (the input cast); the float input `edgetam_encoder_fp16` is not profiled yet |
 | `edgetam_decoder_fp16d` (one box) | **5.50** | NPU 437 |
 | `edgetam_decoder_fp16` (one box, no switch) | 5.16 | NPU 409 |
 | `edgetam_decoder_fp16b4n` (4 boxes, no switch) | 48.94 | NPU 449 |
@@ -73,15 +85,15 @@ AI Hub profiles on the cloud S24 (Snapdragon 8 Gen 3, TFLite QNN delegate, burst
 | number | today | expected after the fixes |
 |---|---|---|
 | `owl_image` p50 | 108 ms | 25 to 45 ms |
-| `owl_preprocess` (tensor write on the inference thread) | 15 ms | about 1 to 3 ms; packing moves to `prepare` on the camera thread, 5 to 15 ms, overlapped |
+| `owl_preprocess` (tensor write on the inference thread) | 15 ms | about 3 to 6 ms (7 MB of floats, no packing any more); packing moves to `prepare` on the camera thread, 10 to 25 ms, overlapped |
 | `text_encode` | 9 ms | 2 to 4 ms |
-| `sam_encoder` p50 | 609 ms (MobileSAM) | 20 to 35 ms (EdgeTAM); about 150 ms with `fp16i8` |
+| `sam_encoder` p50 | 609 ms (MobileSAM) | 20 to 40 ms (EdgeTAM, plus writing 12 MB of float pixels); about 150 ms with MobileSAM (`fp16`) |
 | `sam_decoder_per_object` p50 | 25 ms | 6 to 9 ms (EdgeTAM, one box per call) |
 | `sam_decoder_write` per mask frame | (inside the per object time) | 5 to 15 ms: EdgeTAM's three feature maps are 13 MB of floats read back and written once |
 | camera fps, masks every 3rd frame | 6.6 | 15 to 22 |
 | camera fps, masks every frame | not measured with real objects | 9 to 13 |
 | fps in the last minute of the 300 s soak | 6.6 (600 s run) | 12 or more if burst does not throttle; if it does, rerun the soak with `NPU_PERF=sustained` |
-| peak PSS | 626 MB | under 600 MB (no per frame bitmaps or pixel arrays any more) |
+| peak PSS | 626 MB | about 600 MB: no per frame bitmaps or pixel arrays any more, but three float slots hold about 60 MB |
 
 The first launch of each new recipe compiles its graphs on the phone again (new files); the spike
 warm up step covers that. Whether the log level option changes LiteRT's compile cache key was not
@@ -91,7 +103,7 @@ Retest (owner's go, phone unlocked, real objects in front of the camera), from t
 
     SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan retest --frames spike/bundle/frames
 
-The bundle `spike/bundle/models` now holds the new files too (866 MB in all; the retest pushes only the `edgetam` files, about 335 MB). `RETEST_VARIANT=fp16i8` runs the same plan with MobileSAM; `NPU_PERF=sustained` changes the HTP mode.
+The bundle `spike/bundle/models` now holds the new files too (876 MB in all; the retest pushes only the `edgetam` files: `owl_image_fp16`, `owl_text_fp16`, `edgetam_encoder_fp16`, `edgetam_decoder_fp16d`, about 335 MB). `RETEST_VARIANT=fp16` runs the same plan with MobileSAM; `NPU_PERF=sustained` changes the HTP mode.
 
 ## What works
 

@@ -43,22 +43,25 @@ class ModelStore(val dir: File) {
         val RECIPES = mapOf(
             "w8a16" to roles("owl_image_w8a16", "owl_text_fp16", "sam_encoder_w8a16", "sam_decoder_fp16"),
             "w8a8" to roles("owl_image_w8a8", "owl_text_fp16", "sam_encoder_fp16", "sam_decoder_fp16"),
+            // EXPERIMENTAL, does not run on the S24 NPU under LiteRT: the byte input graphs fail to compile there
+            // (their int8 to float CAST is not taken by the Qualcomm plugin and CPU fallback is disabled).
             // FP16 weights with byte pixel inputs (int8 holding byte minus 128, scaled inside the graph): the phone
             // writes 1.8 MB of bytes per frame instead of 7 MB of floats; CPU check against the float input graphs:
             // class embedding cosine 0.9999999, mask IoU 0.9997 (toolkit export_fast)
             // MobileSAM keeps its single box decoder: the 4 box export (sam_decoder_fp16b4, identical masks) took
             // 46.9 ms per call on the S24 NPU versus 4.05 ms for one box, so batching does not pay on the HTP;
-            // the embedding is still written once per mask frame. Kept as the fallback until EdgeTAM is proven.
+            // the embedding is still written once per mask frame. The MobileSAM fallback that runs is variant fp16.
             "fp16i8" to roles("owl_image_fp16i8", "owl_text_fp16", "sam_encoder_fp16i8", "sam_decoder_fp16"),
             // EdgeTAM image mode for masks (Apache 2.0 code and checkpoint): mean mask IoU against COCO ground
             // truth 0.830 versus 0.816 for MobileSAM on the same 43 boxes (CPU), see docs/STATUS.md
-            "edgetam" to roles("owl_image_fp16i8", "owl_text_fp16", "edgetam_encoder_fp16i8", EDGETAM_DECODER),
+            // Float pixel inputs like the fp16 recipe, packed into reused float buffers on the camera thread.
+            "edgetam" to roles("owl_image_fp16", "owl_text_fp16", "edgetam_encoder_fp16", EDGETAM_DECODER),
         )
         fun defaultVariant(b: Backend) = when (b) {
             // FP16 everywhere: on the S24 NPU (AI Hub) the detector takes 24.4 ms with 0 hard flips in 30
             // images, while the w8a8 detector (9.7 ms) changed 28 of 30 answers; see docs/STATUS.md
-            // NPU default since the speed fixes (2026-11-23): byte pixel OWL-ViT plus EdgeTAM masks, all FP16 weights;
-            // the old float input recipe stays available as variant=fp16, MobileSAM as variant=fp16i8
+            // NPU default since the speed fixes (2026-11-23): the fp16 OWL-ViT graphs plus EdgeTAM masks, all float
+            // input; MobileSAM stays available as variant=fp16, the byte input graphs as variant=fp16i8 (experimental)
             Backend.NPU -> "edgetam"
             Backend.GPU -> "fp16"
             Backend.CPU -> "int8dyn"
