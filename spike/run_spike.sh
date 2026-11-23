@@ -9,8 +9,10 @@
 # only (x86, no Snapdragon NPU or GPU), never performance numbers.
 #
 # Plans (each run: bench mode, masks on, words switch on a schedule, JSON pulled after):
-#   quick  60 s each: npu/w8a8 camera and images, npu/fp16, gpu/fp16, cpu/int8dyn  (about 10 minutes with cool downs)
-#   full   quick + a 600 s soak on npu/w8a8 camera, word switch every 30 s     (about 22 minutes)
+#   quick  60 s each: npu/w8a8 camera, images, and camera with masks every 3rd frame,
+#          npu/fp16, gpu/fp16, cpu/int8dyn (about 12 minutes with cool downs)
+#   full   quick + a 600 s soak on npu/w8a8 camera, masks every 3rd frame, word switch every 30 s
+#          (about 25 minutes)
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ADB=${ADB:-adb}
@@ -54,8 +56,8 @@ a install -r -t "$APK" | tail -1
 a shell pm grant $PKG android.permission.CAMERA || true
 
 case "$PLAN" in
-  quick) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
-  full) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:w8a8:600:30:camera" ;;
+  quick) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:w8a8:60:10:camera:3 npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
+  full) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:w8a8:60:10:camera:3 npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:w8a8:600:30:camera:3" ;;
   emu) RUNS="cpu:int8dyn:60:10:images" ;;
   *) echo "plan must be quick, full or emu"; exit 2 ;;
 esac
@@ -87,18 +89,19 @@ SWITCH="cup|bottle|book|keys,phone|potted plant|cup,bottle,book"
 SWITCH_IMAGES="cat|cup,bottle|person|book,chair|dog|cat,remote control"
 n=0
 for r in $RUNS; do
-  IFS=: read -r BACK VAR DUR EVERY SRC <<< "$r"
+  IFS=: read -r BACK VAR DUR EVERY SRC ME <<< "$r"
+  ME=${ME:-1}  # mask encoder cadence: every frame, or every ME-th frame
   [ "$SOURCE" = images ] && SRC=images  # --source images forces every run onto the pushed frames
   if [ "$SRC" = images ]; then SW="$SWITCH_IMAGES"; else SW="$SWITCH"; fi
   n=$((n + 1))
-  TAG="run${n}_${BACK}_${VAR}_${SRC}_${DUR}s"
+  TAG="run${n}_${BACK}_${VAR}_${SRC}_m${ME}_${DUR}s"
   echo "== $TAG"
   a shell am force-stop $PKG
   a logcat -c
   a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
   # one quoted string: words with spaces must survive adb's shell join
   a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SRC \
-    --es words '${SW%%|*}' --ez bench true --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es words '${SW%%|*}' --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
     --es switch_words '$SW' --es tag $TAG" >/dev/null
   deadline=$(( $(date +%s) + DUR + 180 ))
   mid=$(( $(date +%s) + DUR / 2 ))

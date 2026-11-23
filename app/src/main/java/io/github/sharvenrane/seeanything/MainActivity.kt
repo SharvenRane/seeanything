@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.AtomicReference
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
  *   masks        true | false                     (default true)
  *   max_masks    int                              (default 4)
+ *   mask_every   int: mask encoder on every Nth frame (default 1)
  *   bench        true to run a scripted benchmark and write files/bench/<tag>.json
  *   duration_s, switch_every_s, switch_words ("cup|banana|scissors,keys"), warmup_s, tag
  *   selftest     true: run every frame once, write files/bench/selftest.json, finish
@@ -150,7 +151,7 @@ class MainActivity : AppCompatActivity() {
             val tok = ClipTokenizer.fromText(assets.open("$dir/vocab.json").bufferedReader().readText(),
                 assets.open("$dir/merges.txt").bufferedReader().readText())
             val p = Pipeline(this, store, backend, variant, tok, masksOn = args.getBoolean("masks", true),
-                maxMasks = args.getInt("max_masks", 4))
+                maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
             val textMs = p.setWords(words)
             Log.i(TAG, "pipeline ready: ${p.description}, active ${p.activeBackends()}, load ms ${p.loadMs()}, first words $textMs ms")
@@ -238,7 +239,7 @@ class MainActivity : AppCompatActivity() {
             .put("backend_requested", backend.name).put("variant", variant).put("source", source)
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
-            .put("masks", p.masksOn).put("max_masks", p.maxMasks)
+            .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
         Log.i(TAG, "SEEANYTHING_BENCH_DONE ${f.path}")
         running = false

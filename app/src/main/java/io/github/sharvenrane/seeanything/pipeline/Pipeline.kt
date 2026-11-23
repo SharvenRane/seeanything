@@ -77,6 +77,7 @@ class Pipeline(
     private val prompt: String = "a photo of a {}",
     var masksOn: Boolean = true,
     var maxMasks: Int = 4,
+    var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
 ) : Detector, AutoCloseable {
     override val description get() = "OWL-ViT B/32 + MobileSAM, $variant, requested $backend"
@@ -169,8 +170,11 @@ class Pipeline(
         }
         t = mark("owl_head", t)
 
+        frameNo++
+        val maskFrame = maskEvery <= 1 || frameNo % maskEvery == 0
         val outlines = ArrayList<Outline>()
-        if (masksOn && dets.isNotEmpty()) {
+        if (masksOn && !maskFrame) outlines.addAll(lastOutlines)
+        if (masksOn && maskFrame && dets.isNotEmpty()) {
             val plan = ImagePrep.samPlan(w, h)
             val sBmp = Bitmap.createScaledBitmap(frame, plan.newW, plan.newH, true)
             val spx = IntArray(plan.newW * plan.newH)
@@ -195,10 +199,14 @@ class Pipeline(
             }
             t = System.nanoTime()
         }
+        if (maskFrame) lastOutlines = outlines
         val total = (System.nanoTime() - t0) / 1e6
         stats.add("frame_total", total)
         return FrameResult(w, h, curWords, dets, outlines, st, total, ver)
     }
+
+    private var frameNo = 0L
+    private var lastOutlines: List<Outline> = emptyList()
 
     override fun close() {
         owlImage.close(); owlText.close(); samEncoder.close(); samDecoder.close()

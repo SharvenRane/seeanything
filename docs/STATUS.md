@@ -106,7 +106,14 @@ PLACEHOLDER_NUMBERS
 
 1. **The mask encoder is the bottleneck.** MobileSAM's TinyViT encoder runs once per frame when
    masks are on and keeps 70 layers on CPU on the S24 NPU (199 ms in FP16). The 70 are 40 RESHAPE
-   and 20 TRANSPOSE from TinyViT's rank 6 window partition plus 10 FULLY_CONNECTED. PLACEHOLDER_R4
+   and 20 TRANSPOSE from TinyViT's rank 6 window partition plus 10 FULLY_CONNECTED. Rewriting the
+   partition in rank 4 tensors (`wrappers.py`, `load_mobilesam(rank4=True)`, numerically identical,
+   max difference 0.0) put all 833 layers on the NPU, but the FP16 encoder still takes **155.9 ms**
+   (AI Hub, S24; first load with on device compilation 342 s). The w8a8 rank 4 encoder runs in
+   63.8 ms fully on the NPU, but static INT8 encoders lose too much mask accuracy (above). So masks
+   on every frame cannot reach 15 fps with MobileSAM at 1024 px: masks have to run at a lower
+   cadence (encoder every few frames, decoder per object on the newest boxes), on tap, at a smaller
+   encoder input, or with a faster mask model (EdgeTAM's RepViT encoder is the next candidate).
 2. **w8a16 is not the NPU friendly precision for these graphs** with ai-edge-quantizer 0.10.1 and
    the TFLite QNN delegate: all 77 OWL-ViT FULLY_CONNECTED ops with int16 activations fell back to
    CPU (8.3 s). Qualcomm's own published 15.7 ms w8a16 OWL-ViT used their quantizer and QNN
