@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+work/
+out/
+*.onnx
+*.onnx.data
+*.pt
+*.pth
+*.tflite
+*.bin
+# Android
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+spike/results/

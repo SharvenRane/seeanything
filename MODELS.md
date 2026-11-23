@@ -1,0 +1,24 @@
+# Models and licenses
+
+The app code and the export toolkit are MIT (see LICENSE). Model weights keep their own licenses.
+Nothing in this repository bundles weights: the toolkit downloads them from their official source
+at export time, and the app loads exported files from its private storage. Licenses were checked
+live on 2026-11-22 (GitHub license API, Hugging Face model card metadata).
+
+| model | role | code license | weights license | source | bundled in APK | status |
+|---|---|---|---|---|---|---|
+| OWL-ViT B/32 (`google/owlvit-base-patch32`) | open vocabulary detector, image tower and its own CLIP text tower | Apache 2.0 (google-research/scenic) | Apache 2.0 (Hugging Face card) | https://huggingface.co/google/owlvit-base-patch32 | no | default backend |
+| CLIP BPE vocabulary and merges (from the OWL-ViT repo) | tokenizer assets for runtime words | MIT (openai/CLIP) | n/a | same repo | yes, about 1.6 MB, allowed | default backend |
+| MobileSAM (`vit_t`) | box prompted masks | Apache 2.0 | Apache 2.0 (weights in the same repo) | https://github.com/ChaoningZhang/MobileSAM | no | default backend |
+| EdgeTAM | masks plus tracking memory between detector frames | Apache 2.0 | Apache 2.0 | https://github.com/facebookresearch/EdgeTAM | no | planned, not exported yet |
+| YOLOE seg (Ultralytics) | optional fast path | AGPL 3.0 | AGPL 3.0 (enterprise license for closed use) | https://github.com/ultralytics/ultralytics | never | stub only: user downloaded at their own choice |
+| MobileCLIP / MobileCLIP2 (text encoder YOLOE needs) | optional fast path | MIT code | Apple ML Research model terms, research only, no commercial products | https://github.com/apple/ml-mobileclip | never | stub only; the reason YOLOE is not the default |
+
+Rules this repo follows:
+
+* Never bundle non commercial or research only weights (EdgeSAM, MobileCLIP, anything under a
+  non commercial license) in the APK, the repo or a release.
+* Public data only for calibration and evaluation: COCO train2017 (coco128 subset) for calibration,
+  COCO val2017 for the drift report.
+* Every exported file carries the license of the weights it came from; the app's model folder
+  ships this table as `MODELS.md` next to the files.
