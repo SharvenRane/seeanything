@@ -171,7 +171,7 @@ class Pipeline(
         t = mark("owl_head", t)
 
         frameNo++
-        val maskFrame = maskEvery <= 1 || frameNo % maskEvery == 0
+        val maskFrame = maskEvery <= 1 || frameNo % maskEvery == 0L
         val outlines = ArrayList<Outline>()
         if (masksOn && !maskFrame) outlines.addAll(lastOutlines)
         if (masksOn && maskFrame && dets.isNotEmpty()) {
