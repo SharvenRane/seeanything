@@ -75,7 +75,7 @@ interface Detector {
  * One prepared frame: the model inputs already packed (bytes through a lookup table for int8 image
  * inputs, floats otherwise), so the inference thread only writes them into the tensors and runs.
  */
-class Prepared internal constructor(owlBytes: Boolean, samBytes: Boolean) {
+class Prepared internal constructor(owlBytes: Boolean, private val samBytes: Boolean) {
     var frameW = 0
     var frameH = 0
     var prepareMs = 0.0
@@ -84,8 +84,9 @@ class Prepared internal constructor(owlBytes: Boolean, samBytes: Boolean) {
     var samPlan: ImagePrep.SamPlan? = null
     internal val owl8: ByteArray? = if (owlBytes) ByteArray(OWL_N * 3) else null
     internal val owlF: FloatArray? = if (owlBytes) null else FloatArray(OWL_N * 3)
-    internal val sam8: ByteArray? = if (samBytes) ByteArray(SAM_N * 3) else null
-    internal val samF: FloatArray? = if (samBytes) null else FloatArray(SAM_N * 3)
+    // mask encoder buffers are allocated on the first mask frame (none at all with masks off)
+    internal val sam8: ByteArray? by lazy { if (samBytes) ByteArray(SAM_N * 3) else null }
+    internal val samF: FloatArray? by lazy { if (samBytes) null else FloatArray(SAM_N * 3) }
 
     private companion object {
         const val OWL_N = ImagePrep.OWL_SIZE * ImagePrep.OWL_SIZE

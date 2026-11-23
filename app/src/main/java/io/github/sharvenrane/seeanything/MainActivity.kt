@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import android.util.Size
 import android.view.Gravity
@@ -34,14 +35,17 @@ import io.github.sharvenrane.seeanything.core.TextCache
 import io.github.sharvenrane.seeanything.pipeline.FrameResult
 import io.github.sharvenrane.seeanything.pipeline.ModelStore
 import io.github.sharvenrane.seeanything.pipeline.Pipeline
+import io.github.sharvenrane.seeanything.pipeline.Prepared
 import io.github.sharvenrane.seeanything.runtime.Backend
 import io.github.sharvenrane.seeanything.runtime.NpuPerf
 import io.github.sharvenrane.seeanything.ui.OverlayView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -62,7 +66,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overlay: OverlayView
     private lateinit var preview: PreviewView
     private lateinit var input: EditText
-    private val infer: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "seeanything-infer") }
+    // two stage pipeline: the camera thread converts and packs frames, the inference thread only runs models
+    private val infer: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY); r.run() }, "seeanything-infer")
+    }
+    private val camera: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "seeanything-camera") }
+    // three prepared slots: one in inference, one waiting (always the newest frame), one being packed
+    private val freeSlots = ArrayBlockingQueue<Prepared>(3)
+    private val pendingSlot = AtomicReference<Prepared?>(null)
+    private val framesDropped = AtomicInteger(0)
     private var pipeline: Pipeline? = null
     private val pendingWords = AtomicReference<List<String>?>(null)
     private val fps = FpsMeter()
@@ -187,16 +199,18 @@ class MainActivity : AppCompatActivity() {
         val bitmaps = files.map { BitmapFactory.decodeFile(it.path) }
         var i = 0
         while (running) {
-            handleFrame(p, bitmaps[i % bitmaps.size], 0, showFrame = true)
+            val bmp = bitmaps[i % bitmaps.size]
+            handleFrame(p, bmp) { p.process(bmp, 0) }
             i++
             if (bench?.let { checkBench(it, p) } == true) break
         }
     }
 
-    private fun handleFrame(p: Pipeline, bmp: Bitmap, rotation: Int, showFrame: Boolean) {
+    /** Runs one frame on the inference thread; shown is the bitmap to draw under the overlay (image mode only). */
+    private fun handleFrame(p: Pipeline, shown: Bitmap?, compute: () -> FrameResult) {
         applyPendingWords(p)
         val r = try {
-            p.process(bmp, rotation)
+            compute()
         } catch (e: Throwable) {
             Log.e(TAG, "frame failed", e)
             bench?.errors?.put("${e.javaClass.simpleName}: ${e.message}")
@@ -210,7 +224,7 @@ class MainActivity : AppCompatActivity() {
         }
         val f = fps.tick(System.currentTimeMillis())
         bench?.onFrame(r)
-        overlay.show(r, if (showFrame) bmp else null, hud(p, r, f))
+        overlay.show(r, shown, hud(p, r, f))
         if (bench == null && r.detections.isNotEmpty() && (System.currentTimeMillis() / 1000) % 5 == 0L) {
             Log.d(TAG, "frame: ${r.detections.size} detections, ${r.outlines.size} outlines, ${"%.1f".format(r.totalMs)} ms")
         }
@@ -242,6 +256,7 @@ class MainActivity : AppCompatActivity() {
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
             .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch)
+            .put("frames_dropped", framesDropped.get()).put("pipeline", if (source == "camera") "two_thread" else "one_thread")
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
         Log.i(TAG, "SEEANYTHING_BENCH_DONE ${f.path}")
@@ -286,20 +301,60 @@ class MainActivity : AppCompatActivity() {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
-            analysis.setAnalyzer(infer) { img -> analyze(img) }
+            val p = pipeline ?: return@addListener
+            if (freeSlots.isEmpty() && pendingSlot.get() == null) repeat(3) { freeSlots.offer(p.newPrepared()) }
+            analysis.setAnalyzer(camera) { img -> analyze(p, img) }
             provider.unbindAll()
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun analyze(img: ImageProxy) {
-        val p = pipeline
-        try {
-            if (p == null || !running) return
-            handleFrame(p, cameraBitmap(img), img.imageInfo.rotationDegrees, showFrame = false)
-            bench?.let { checkBench(it, p) }
+    /**
+     * Camera thread: copy, rotate, scale and pack the newest frame into a free slot, then hand it to the
+     * inference thread. A waiting slot that was not picked up yet is replaced by the newer one, so latency
+     * never grows; with no free slot the frame is dropped.
+     */
+    private fun analyze(p: Pipeline, img: ImageProxy) {
+        val slot = try {
+            pack(p, img)
         } finally {
             img.close()
+        } ?: return
+        val older = pendingSlot.getAndSet(slot)
+        if (older != null) {
+            framesDropped.incrementAndGet()
+            freeSlots.offer(older)
+        } else {
+            infer.execute { drain(p) }
+        }
+    }
+
+    private fun pack(p: Pipeline, img: ImageProxy): Prepared? {
+        if (!running) return null
+        val slot = freeSlots.poll()
+        if (slot == null) {
+            framesDropped.incrementAndGet()
+            return null
+        }
+        return try {
+            p.prepare(cameraBitmap(img), img.imageInfo.rotationDegrees, slot)
+        } catch (e: Throwable) {
+            freeSlots.offer(slot)
+            Log.e(TAG, "prepare failed", e)
+            null
+        }
+    }
+
+    /** Inference thread: run the newest prepared frame until none is waiting. */
+    private fun drain(p: Pipeline) {
+        while (running) {
+            val s = pendingSlot.getAndSet(null) ?: return
+            try {
+                handleFrame(p, null) { p.infer(s) }
+            } finally {
+                freeSlots.offer(s)
+            }
+            bench?.let { if (checkBench(it, p)) return }
         }
     }
 
@@ -342,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         running = false
         infer.execute { pipeline?.close() }
         infer.shutdown()
+        camera.shutdown()
         super.onDestroy()
     }
 
