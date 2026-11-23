@@ -39,7 +39,10 @@ or domains.
   word box (comma separated words), the detector every frame, MobileSAM masks for the top 4 boxes,
   outlines and labels, a HUD with fps and per stage ms. NPU then GPU then CPU fallback per graph,
   with the Qualcomm NPU runtime (`litert-npu-runtime-qualcomm` 2.4.0 plus QAIRT `qnn-runtime`
-  2.52.0, matching LiteRT's QAIRT pin, Hexagon V75 only). Optional YOLOE backend is a stub.
+  2.52.0, matching LiteRT's QAIRT pin, Hexagon V75 only). Default recipe per backend: NPU fp16
+  (all four graphs), GPU fp16, CPU int8dyn; `variant=w8a8` gives the w8a8 OWL-ViT image tower with
+  the rest FP16. `mask_every=N` runs the mask encoder on every Nth frame and keeps the last outlines
+  in between. Optional YOLOE backend is a stub.
   `./gradlew assembleDebug` builds `app/build/outputs/apk/debug/seeanything-debug.apk` (about
   120 MB, 90 MB of it libQnnHtpPrepare for on device NPU compilation; `-Pqnn=false` drops QNN).
 * **Unit tests**: 29 JVM tests pass (`./gradlew testDebugUnitTest`): the Kotlin CLIP tokenizer
@@ -122,7 +125,25 @@ Runtime CPU for the FP32 .onnx fallback, PyTorch for the reference.
 Static INT8 graphs run on reference kernels on x86 (w8a16 is 30 to 100 times slower than FP32
 there), which is a desktop artifact, not a phone number. Full table: `docs/results/bench.md`.
 
-PLACEHOLDER_DRIFT
+### Drift on the S24 NPU (AI Hub inference jobs, against the PyTorch FP32 reference)
+
+30 COCO val2017 images for the detector (80 COCO class prompts, a different draw from the CPU run),
+12 images with their 4 largest ground truth boxes (43 objects) for masks. Same decode, matcher and
+hard flip rule as the CPU report. With 30 images the intervals are wide; this is a sanity check
+that the phone NPU behaves like the CPU report, not a substitute for it.
+
+| target on the NPU (image / text / encoder / decoder) | text cos | images whose answer changed | hard flips | box changes | mask IoU vs reference (mean, 5th pct) |
+|---|---|---|---|---|---|
+| fp16 / fp16 / fp16 / fp16 | 0.99999 | 6 of 30 = 20% (7.7% to 38.6%) | 0 of 30 (0% to 11.6%) | 8 | **0.985**, 0.950 |
+| w8a8 / fp16 / fp16 / fp16 | 0.99999 | 28 of 30 = 93% (78% to 99%) | 23 of 30 = 77% (58% to 90%) | 197 | 0.985, 0.950 |
+| w8a8 / fp16 / fp16 / w8a8 | 0.99999 | as above | as above | 197 | 0.377, 0.000 |
+
+Against the deep check: FP16 masks on the NPU are a **go** (mean mask IoU 0.985, line is 0.90).
+The w8a8 SAM decoder is a **no go** (0.377). The FP16 detector only changes answers by boxes
+grazing the 0.10 threshold; the w8a8 detector changes most answers for real, so it stays an
+option, not the default. The AP cost of each is in the CPU table below.
+
+PLACEHOLDER_CPU_DRIFT
 
 ## What is stubbed or not done
 
@@ -202,7 +223,9 @@ is sideloaded and can be removed afterwards with `adb uninstall io.github.sharve
 2. Model bundle on the PC: `spike/bundle/models` (copied from the build server,
    `/srv/mistiq/agent/seeanything-dev/out/phase2_bundle/`, with the `.io.json` sidecars) and
    `spike/bundle/frames` (9 COCO val2017 images with cats, cups, bottles, books, dogs, chairs,
-   remotes, people). Git ignores the model files.
+   remotes, people). Already copied on 2026-11-22: 589 MB, the fp16, w8a8 and int8dyn recipes; its
+   `sam_encoder_fp16.tflite` is the rank 4 TinyViT export (no CPU fallback on the S24 NPU). Git
+   ignores the whole folder.
 3. Find the serial: `adb devices -l` (the S24 shows as `SM-S926U1`; over wireless debugging the
    serial looks like `adb-R5CX22EK2HE-..._adb-tls-connect._tcp`).
 4. Run, from the repo root in Git Bash, with the owner's go for that run:
