@@ -44,6 +44,26 @@ class ImagePrepTest {
     }
 }
 
+class ImagePrepInt8Test {
+    private val lut = Quant.int8Lut(1f / 255f, -128)
+
+    @Test
+    fun argbPacksToRgbBytesInOrder() {
+        val out = ByteArray(6)
+        ImagePrep.argbToInt8(intArrayOf(0xFF0080FF.toInt(), 0xFFFFFFFF.toInt()), 2, lut, out)
+        assertEquals(listOf<Byte>(-128, 0, 127, 127, 127, 127), out.toList())
+    }
+
+    @Test
+    fun samBytePaddingIsTheRoundedMean() {
+        val out = ByteArray(1024 * 1024 * 3)
+        ImagePrep.samInputInt8(IntArray(4) { 0xFF000000.toInt() }, 2, 2, lut, out)
+        assertEquals(-128, out[0].toInt())
+        val o = 2 * 3
+        assertEquals(124 - 128, out[o].toInt()); assertEquals(116 - 128, out[o + 1].toInt()); assertEquals(104 - 128, out[o + 2].toInt())
+    }
+}
+
 class MaskPostTest {
     private fun square(x0: Int, y0: Int, x1: Int, y1: Int): FloatArray {
         val l = FloatArray(MaskPost.LOW * MaskPost.LOW) { -5f }
@@ -135,6 +155,20 @@ class StatsTest {
 }
 
 class QuantTest {
+    @Test
+    fun int8LutIsByteMinus128ForBytePixelGraphs() {
+        val lut = Quant.int8Lut(1f / 255f, -128)
+        for (b in 0..255) assertEquals((b - 128).toByte(), lut[b])
+    }
+
+    @Test
+    fun int8LutMatchesTheFloatPathForW8a8() {
+        val s = 0.0039155f
+        val lut = Quant.int8Lut(s, -128)
+        val viaFloat = Quant.toInt8(FloatArray(256) { it / 255f }, s, -128)
+        assertEquals(viaFloat.toList(), lut.toList())
+    }
+
     @Test
     fun int16RoundTripAndRounding() {
         val s = 1f / 1024f

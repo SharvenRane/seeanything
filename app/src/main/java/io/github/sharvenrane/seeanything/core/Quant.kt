@@ -7,11 +7,18 @@ import kotlin.math.round
  * q = clamp(round_half_even(x / scale) + zero_point), x = (q - zero_point) * scale.
  * Same rule as toolkit runtimes.quantize / dequantize and TFLite's own reference kernels.
  */
-data class QuantSpec(val dtype: String, val scale: Float, val zeroPoint: Int) {
+class QuantSpec(val dtype: String, val scale: Float, val zeroPoint: Int, val shape: IntArray? = null) {
     val isQuantized get() = scale > 0f && (dtype == "int16" || dtype == "int8")
 }
 
 object Quant {
+    /**
+     * Camera byte (0..255) -> int8 for an input that takes the byte as x = b / 255 quantized with (scale, zp).
+     * Same rounding as toInt8 on b / 255f, so packing through the table is bit identical to the float path.
+     * For the byte pixel graphs (scale 1/255, zero point -128) this is simply b - 128.
+     */
+    fun int8Lut(scale: Float, zp: Int): ByteArray = toInt8(FloatArray(256) { it / 255f }, scale, zp)
+
     fun toInt16(x: FloatArray, scale: Float, zp: Int, out: ShortArray = ShortArray(x.size)): ShortArray {
         for (i in x.indices) {
             val q = round((x[i] / scale).toDouble()) + zp

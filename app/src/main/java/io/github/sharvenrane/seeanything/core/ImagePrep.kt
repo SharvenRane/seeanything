@@ -13,14 +13,50 @@ object ImagePrep {
 
     /** ARGB pixels (w x h, row major) -> NHWC RGB floats in 0..1. */
     fun argbToNhwc(px: IntArray, w: Int, h: Int, out: FloatArray = FloatArray(w * h * 3)): FloatArray {
-        require(px.size == w * h && out.size >= w * h * 3)
+        require(px.size >= w * h && out.size >= w * h * 3)
         var o = 0
-        for (c in px) {
+        for (k in 0 until w * h) {
+            val c = px[k]
             out[o++] = ((c shr 16) and 0xff) / 255f
             out[o++] = ((c shr 8) and 0xff) / 255f
             out[o++] = (c and 0xff) / 255f
         }
         return out
+    }
+
+    /** ARGB pixels -> NHWC int8 through a byte lookup table (see Quant.int8Lut); no float math, no allocation. */
+    fun argbToInt8(px: IntArray, n: Int, lut: ByteArray, out: ByteArray) {
+        require(px.size >= n && out.size >= n * 3 && lut.size == 256)
+        var o = 0
+        for (k in 0 until n) {
+            val c = px[k]
+            out[o] = lut[(c shr 16) and 0xff]
+            out[o + 1] = lut[(c shr 8) and 0xff]
+            out[o + 2] = lut[c and 0xff]
+            o += 3
+        }
+    }
+
+    // the SAM mean as the nearest bytes, for padding byte input graphs (normalises to within 0.01 of 0)
+    val SAM_PAD_BYTES = intArrayOf(124, 116, 104)
+
+    /** Byte version of samInput: scaled ARGB (newW x newH) -> 1024 x 1024 NHWC int8 with the mean in the padding. */
+    fun samInputInt8(px: IntArray, newW: Int, newH: Int, lut: ByteArray, out: ByteArray) {
+        require(px.size >= newW * newH && newW <= SAM_SIZE && newH <= SAM_SIZE && out.size >= SAM_SIZE * SAM_SIZE * 3)
+        val p0 = lut[SAM_PAD_BYTES[0]]; val p1 = lut[SAM_PAD_BYTES[1]]; val p2 = lut[SAM_PAD_BYTES[2]]
+        var o = 0
+        for (y in 0 until SAM_SIZE) {
+            val row = y * newW
+            for (x in 0 until SAM_SIZE) {
+                if (y < newH && x < newW) {
+                    val c = px[row + x]
+                    out[o] = lut[(c shr 16) and 0xff]; out[o + 1] = lut[(c shr 8) and 0xff]; out[o + 2] = lut[c and 0xff]
+                } else {
+                    out[o] = p0; out[o + 1] = p1; out[o + 2] = p2
+                }
+                o += 3
+            }
+        }
     }
 
     data class SamPlan(val scale: Float, val newW: Int, val newH: Int)
@@ -33,7 +69,7 @@ object ImagePrep {
 
     /** Scaled ARGB (newW x newH) -> 1024 x 1024 NHWC with the SAM mean in the bottom and right padding. */
     fun samInput(px: IntArray, newW: Int, newH: Int, out: FloatArray = FloatArray(SAM_SIZE * SAM_SIZE * 3)): FloatArray {
-        require(px.size == newW * newH && newW <= SAM_SIZE && newH <= SAM_SIZE)
+        require(px.size >= newW * newH && newW <= SAM_SIZE && newH <= SAM_SIZE)
         var o = 0
         for (y in 0 until SAM_SIZE) {
             for (x in 0 until SAM_SIZE) {

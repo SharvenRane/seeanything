@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Matrix
 import android.os.Bundle
 import android.util.Log
 import android.util.Size
@@ -188,16 +187,16 @@ class MainActivity : AppCompatActivity() {
         val bitmaps = files.map { BitmapFactory.decodeFile(it.path) }
         var i = 0
         while (running) {
-            handleFrame(p, bitmaps[i % bitmaps.size], showFrame = true)
+            handleFrame(p, bitmaps[i % bitmaps.size], 0, showFrame = true)
             i++
             if (bench?.let { checkBench(it, p) } == true) break
         }
     }
 
-    private fun handleFrame(p: Pipeline, bmp: Bitmap, showFrame: Boolean) {
+    private fun handleFrame(p: Pipeline, bmp: Bitmap, rotation: Int, showFrame: Boolean) {
         applyPendingWords(p)
         val r = try {
-            p.process(bmp)
+            p.process(bmp, rotation)
         } catch (e: Throwable) {
             Log.e(TAG, "frame failed", e)
             bench?.errors?.put("${e.javaClass.simpleName}: ${e.message}")
@@ -242,6 +241,7 @@ class MainActivity : AppCompatActivity() {
             .put("backend_requested", backend.name).put("npu_perf", npuPerf.name.lowercase()).put("variant", variant).put("source", source)
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
+            .put("input_paths", JSONObject(p.inputPaths()))
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
         Log.i(TAG, "SEEANYTHING_BENCH_DONE ${f.path}")
@@ -296,18 +296,31 @@ class MainActivity : AppCompatActivity() {
         val p = pipeline
         try {
             if (p == null || !running) return
-            val bmp = upright(img.toBitmap(), img.imageInfo.rotationDegrees)
-            handleFrame(p, bmp, showFrame = false)
+            handleFrame(p, cameraBitmap(img), img.imageInfo.rotationDegrees, showFrame = false)
             bench?.let { checkBench(it, p) }
         } finally {
             img.close()
         }
     }
 
-    private fun upright(b: Bitmap, deg: Int): Bitmap {
-        if (deg == 0) return b
-        val m = Matrix().apply { postRotate(deg.toFloat()) }
-        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+    private var camBmp: Bitmap? = null
+
+    /**
+     * The RGBA_8888 analysis frame copied into one reused bitmap (no allocation per frame). Rotation is left to
+     * the pipeline, which rotates and scales into each model input in a single step.
+     */
+    private fun cameraBitmap(img: ImageProxy): Bitmap {
+        val plane = img.planes[0]
+        if (plane.pixelStride != 4 || plane.rowStride != img.width * 4) return img.toBitmap()
+        var b = camBmp
+        if (b == null || b.width != img.width || b.height != img.height) {
+            b = Bitmap.createBitmap(img.width, img.height, Bitmap.Config.ARGB_8888)
+            camBmp = b
+        }
+        val buf = plane.buffer
+        buf.rewind()
+        b.copyPixelsFromBuffer(buf)
+        return b
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

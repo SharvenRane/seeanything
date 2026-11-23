@@ -37,6 +37,10 @@ class ModelStore(val dir: File) {
         val RECIPES = mapOf(
             "w8a16" to mapOf("owl_image" to "w8a16", "owl_text" to "fp16", "sam_encoder" to "w8a16", "sam_decoder" to "fp16"),
             "w8a8" to mapOf("owl_image" to "w8a8", "owl_text" to "fp16", "sam_encoder" to "fp16", "sam_decoder" to "fp16"),
+            // FP16 weights with byte pixel inputs (int8 holding byte minus 128, scaled inside the graph): the phone
+            // writes 1.8 MB of bytes per frame instead of 7 MB of floats; CPU check against the float input graphs:
+            // class embedding cosine 0.9999999, mask IoU 0.9997 (toolkit export_fast)
+            "fp16i8" to mapOf("owl_image" to "fp16i8", "owl_text" to "fp16", "sam_encoder" to "fp16i8", "sam_decoder" to "fp16"),
         )
         fun defaultVariant(b: Backend) = when (b) {
             // FP16 everywhere: on the S24 NPU (AI Hub) the detector takes 24.4 ms with 0 hard flips in 30
@@ -67,9 +71,32 @@ interface Detector {
 }
 
 /**
+ * One prepared frame: the model inputs already packed (bytes through a lookup table for int8 image
+ * inputs, floats otherwise), so the inference thread only writes them into the tensors and runs.
+ */
+class Prepared internal constructor(owlBytes: Boolean, samBytes: Boolean) {
+    var frameW = 0
+    var frameH = 0
+    var prepareMs = 0.0
+    /** true when the mask encoder input is packed in this frame */
+    var hasSam = false
+    var samPlan: ImagePrep.SamPlan? = null
+    internal val owl8: ByteArray? = if (owlBytes) ByteArray(OWL_N * 3) else null
+    internal val owlF: FloatArray? = if (owlBytes) null else FloatArray(OWL_N * 3)
+    internal val sam8: ByteArray? = if (samBytes) ByteArray(SAM_N * 3) else null
+    internal val samF: FloatArray? = if (samBytes) null else FloatArray(SAM_N * 3)
+
+    private companion object {
+        const val OWL_N = ImagePrep.OWL_SIZE * ImagePrep.OWL_SIZE
+        const val SAM_N = ImagePrep.SAM_SIZE * ImagePrep.SAM_SIZE
+    }
+}
+
+/**
  * The live pipeline: OWL-ViT image tower every frame, text tower once per new word (cached), the
- * prompt head in Kotlin, then MobileSAM masks for the top K boxes. Single threaded by design: the
- * caller owns one inference thread.
+ * prompt head in Kotlin, then box prompted masks for the top K boxes. Work is split in two halves:
+ * prepare (CPU: one bitmap step per input and the pixel packing) and infer (tensor writes, NPU runs,
+ * head, masks). Call prepare from one thread and infer from one thread (they may be the same one).
  */
 class Pipeline(
     ctx: Context,
@@ -79,7 +106,7 @@ class Pipeline(
     val npuPerf: NpuPerf = NpuPerf.BURST,
     private val tokenizer: ClipTokenizer,
     private val prompt: String = "a photo of a {}",
-    var masksOn: Boolean = true,
+    @Volatile var masksOn: Boolean = true,
     var maxMasks: Int = 4,
     var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
@@ -92,14 +119,22 @@ class Pipeline(
     val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", files.getValue("sam_encoder")).path, backend, npuPerf = npuPerf)
     val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", files.getValue("sam_decoder")).path, backend, npuPerf = npuPerf)
 
+    private val owlLut = owlImage.pixelLut(0)
+    private val samLut = samEncoder.pixelLut(0)
+
     private val cache = TextCache()
     @Volatile private var words: List<String> = emptyList()
     @Volatile private var embeds: List<FloatArray> = emptyList()
     @Volatile var wordsVersion = 0
         private set
 
-    private val owlBuf = FloatArray(ImagePrep.OWL_SIZE * ImagePrep.OWL_SIZE * 3)
-    private val samBuf = FloatArray(ImagePrep.SAM_SIZE * ImagePrep.SAM_SIZE * 3)
+    // prepare side state (owned by the preparing thread)
+    private val owlScaler = FrameScaler()
+    private val samScaler = FrameScaler()
+    // infer side mask cadence; read by prepare to decide whether to pack the mask encoder input
+    @Volatile private var wantSam = true
+    private var framesSinceMask = 0
+    private var lastOutlines: List<Outline> = emptyList()
 
     fun activeBackends(): Map<String, String> = mapOf(
         "owl_image" to owlImage.active.name, "owl_text" to owlText.active.name,
@@ -110,6 +145,14 @@ class Pipeline(
         "owl_image" to owlImage.loadMs, "owl_text" to owlText.loadMs,
         "sam_encoder" to samEncoder.loadMs, "sam_decoder" to samDecoder.loadMs,
     )
+
+    /** Input packing per image graph, for the bench JSON. */
+    fun inputPaths(): Map<String, String> = mapOf(
+        "owl_image" to if (owlLut != null) "int8_lut" else "float",
+        "sam_encoder" to if (samLut != null) "int8_lut" else "float",
+    )
+
+    fun newPrepared() = Prepared(owlLut != null, samLut != null)
 
     /** Encode new words (cached ones are free). Returns ms spent in the text tower. Call on the inference thread. */
     fun setWords(newWords: List<String>): Double {
@@ -136,7 +179,34 @@ class Pipeline(
         return ms
     }
 
-    fun process(frame: Bitmap): FrameResult {
+    /**
+     * CPU half: rotate the source upright and scale it straight into each model input, then pack. The mask
+     * encoder input is only packed when the next processed frame may need masks.
+     */
+    fun prepare(src: Bitmap, rotation: Int, into: Prepared): Prepared {
+        val t0 = System.nanoTime()
+        val (w, h) = owlScaler.upright(src.width, src.height, rotation)
+        into.frameW = w
+        into.frameH = h
+        val n = ImagePrep.OWL_SIZE
+        val px = owlScaler.pixels(src, rotation, n, n)
+        if (owlLut != null) ImagePrep.argbToInt8(px, n * n, owlLut, into.owl8!!)
+        else ImagePrep.argbToNhwc(px, n, n, into.owlF!!)
+        into.hasSam = masksOn && wantSam
+        if (into.hasSam) {
+            val plan = ImagePrep.samPlan(w, h)
+            into.samPlan = plan
+            val spx = samScaler.pixels(src, rotation, plan.newW, plan.newH)
+            if (samLut != null) ImagePrep.samInputInt8(spx, plan.newW, plan.newH, samLut, into.sam8!!)
+            else ImagePrep.samInput(spx, plan.newW, plan.newH, into.samF!!)
+        }
+        into.prepareMs = (System.nanoTime() - t0) / 1e6
+        stats.add("prepare", into.prepareMs)
+        return into
+    }
+
+    /** Model half: write the packed inputs, run the detector, the head and (on mask frames) the masks. */
+    fun infer(f: Prepared): FrameResult {
         val t0 = System.nanoTime()
         val st = LinkedHashMap<String, Double>()
         fun mark(k: String, since: Long): Long {
@@ -146,22 +216,19 @@ class Pipeline(
             stats.add(k, ms)
             return now
         }
-        val w = frame.width
-        val h = frame.height
+        val w = f.frameW
+        val h = f.frameH
         val curWords = words
         val curEmbeds = embeds
         val ver = wordsVersion
 
         var t = System.nanoTime()
-        val owlBmp = Bitmap.createScaledBitmap(frame, ImagePrep.OWL_SIZE, ImagePrep.OWL_SIZE, true)
-        val px = IntArray(ImagePrep.OWL_SIZE * ImagePrep.OWL_SIZE)
-        owlBmp.getPixels(px, 0, ImagePrep.OWL_SIZE, 0, 0, ImagePrep.OWL_SIZE, ImagePrep.OWL_SIZE)
-        if (owlBmp !== frame) owlBmp.recycle()
-        ImagePrep.argbToNhwc(px, ImagePrep.OWL_SIZE, ImagePrep.OWL_SIZE, owlBuf)
-        owlImage.setFloat(0, owlBuf)
+        val owl8 = f.owl8
+        if (owl8 != null) owlImage.setInt8(0, owl8) else owlImage.setFloat(0, f.owlF!!)
         t = mark("owl_preprocess", t)
         owlImage.run()
         t = mark("owl_image", t)
+        if (!owlImage.lastNativeMs.isNaN()) stats.add("owl_image_native", owlImage.lastNativeMs)
 
         var dets = emptyList<Detection>()
         if (curEmbeds.isNotEmpty()) {
@@ -174,18 +241,15 @@ class Pipeline(
         }
         t = mark("owl_head", t)
 
-        frameNo++
-        val maskFrame = maskEvery <= 1 || frameNo % maskEvery == 0L
         val outlines = ArrayList<Outline>()
-        if (masksOn && !maskFrame) outlines.addAll(lastOutlines)
-        if (masksOn && maskFrame && dets.isNotEmpty()) {
-            val plan = ImagePrep.samPlan(w, h)
-            val sBmp = Bitmap.createScaledBitmap(frame, plan.newW, plan.newH, true)
-            val spx = IntArray(plan.newW * plan.newH)
-            sBmp.getPixels(spx, 0, plan.newW, 0, 0, plan.newW, plan.newH)
-            if (sBmp !== frame) sBmp.recycle()
-            ImagePrep.samInput(spx, plan.newW, plan.newH, samBuf)
-            samEncoder.setFloat(0, samBuf)
+        val maskNow = masksOn && f.hasSam && dets.isNotEmpty()
+        // frames without a packed mask input keep the last outlines; a mask frame with no boxes clears them
+        if (masksOn && !f.hasSam) outlines.addAll(lastOutlines)
+        if (masksOn && f.hasSam && dets.isEmpty()) lastOutlines = emptyList()
+        if (maskNow) {
+            val plan = f.samPlan!!
+            val sam8 = f.sam8
+            if (sam8 != null) samEncoder.setInt8(0, sam8) else samEncoder.setFloat(0, f.samF!!)
             t = mark("sam_preprocess", t)
             samEncoder.run()
             val emb = samEncoder.outFloat(0)
@@ -201,16 +265,21 @@ class Pipeline(
                 outlines.add(Outline(d, MaskPost.outline(logits, w, h, plan.scale)))
                 mark("outline", tp)
             }
-            t = System.nanoTime()
+            lastOutlines = outlines
+            framesSinceMask = 0
+        } else {
+            framesSinceMask++
         }
-        if (maskFrame) lastOutlines = outlines
+        wantSam = maskEvery <= 1 || framesSinceMask + 1 >= maskEvery
         val total = (System.nanoTime() - t0) / 1e6
         stats.add("frame_total", total)
         return FrameResult(w, h, curWords, dets, outlines, st, total, ver)
     }
 
-    private var frameNo = 0L
-    private var lastOutlines: List<Outline> = emptyList()
+    private val localPrepared by lazy { newPrepared() }
+
+    /** Both halves on the calling thread (image loop, self test). */
+    fun process(frame: Bitmap, rotation: Int = 0): FrameResult = infer(prepare(frame, rotation, localPrepared))
 
     override fun close() {
         owlImage.close(); owlText.close(); samEncoder.close(); samDecoder.close()

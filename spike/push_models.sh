@@ -26,6 +26,7 @@ files_for() {
   case "$1" in
     w8a16) echo owl_image_w8a16 owl_text_fp16 sam_encoder_w8a16 sam_decoder_fp16 ;;
     w8a8) echo owl_image_w8a8 owl_text_fp16 sam_encoder_fp16 sam_decoder_fp16 ;;
+    fp16i8) echo owl_image_fp16i8 owl_text_fp16 sam_encoder_fp16i8 sam_decoder_fp16 ;;
     *) echo owl_image_$1 owl_text_$1 sam_encoder_$1 sam_decoder_$1 ;;
   esac
 }
