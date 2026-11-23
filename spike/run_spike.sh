@@ -13,6 +13,12 @@
 #          gpu/fp16, cpu/int8dyn (about 12 minutes with cool downs)
 #   full   quick + a 600 s soak on npu/fp16 camera, masks every 3rd frame, word switch every 30 s
 #          (about 25 minutes)
+#   retest after the speed fixes, all on the NPU with the FP16 weight recipe in RETEST_VARIANT (default
+#          edgetam: byte pixel OWL-ViT, EdgeTAM masks; fp16i8 = the same with MobileSAM): 60 s camera,
+#          60 s images, 60 s camera with masks every 3rd frame, then a 300 s camera soak with masks every
+#          3rd frame (about 15 minutes with warm up and cool downs)
+#
+# NPU_PERF (burst, sustained, high, default; default burst) sets the HTP performance mode of every run.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ADB=${ADB:-adb}
@@ -58,8 +64,10 @@ a shell pm grant $PKG android.permission.CAMERA || true
 case "$PLAN" in
   quick) RUNS="npu:fp16:60:10:camera npu:fp16:60:10:images npu:fp16:60:10:camera:3 npu:w8a8:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
   full) RUNS="npu:fp16:60:10:camera npu:fp16:60:10:images npu:fp16:60:10:camera:3 npu:w8a8:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:fp16:600:30:camera:3" ;;
+  retest) RV=${RETEST_VARIANT:-edgetam}
+          RUNS="npu:$RV:60:10:camera npu:$RV:60:10:images npu:$RV:60:10:camera:3 npu:$RV:300:30:camera:3" ;;
   emu) RUNS="cpu:int8dyn:60:10:images" ;;
-  *) echo "plan must be quick, full or emu"; exit 2 ;;
+  *) echo "plan must be quick, full, retest or emu"; exit 2 ;;
 esac
 RECIPES=$(for r in $RUNS; do echo "$r" | cut -d: -f2; done | sort -u | tr '\n' ' ')
 if echo "$RUNS" | grep -q images && [ -z "$FRAMES" ] && [ "$SOURCE" != images ]; then
@@ -89,7 +97,7 @@ for VAR in $(for r in $RUNS; do case "$r" in npu:*) echo "$r" | cut -d: -f2 ;; e
   echo "== warm up npu/$VAR (on device compilation, up to 15 minutes)"
   a shell am force-stop $PKG
   a logcat -c
-  a shell "am start -W -n $PKG/.MainActivity --es backend npu --es variant $VAR --es words 'cup' --ez selftest true" >/dev/null
+  a shell "am start -W -n $PKG/.MainActivity --es backend npu --es variant $VAR --es words 'cup' --es npu_perf ${NPU_PERF:-burst} --ez selftest true" >/dev/null
   t0=$(date +%s)
   until a logcat -d -s seeanything | grep -q -E "SELFTEST_DONE|SEEANYTHING_ERROR"; do
     [ $(( $(date +%s) - t0 )) -lt 900 ] || { echo "warm up timed out"; break; }
@@ -112,12 +120,15 @@ for r in $RUNS; do
   n=$((n + 1))
   TAG="run${n}_${BACK}_${VAR}_${SRC}_m${ME}_${DUR}s"
   echo "== $TAG"
+  if [ "$SRC" = camera ]; then
+    echo ">> point the camera at real objects now (a cup, a bottle, a book, a phone or keys, a plant), not a blank surface"
+  fi
   a shell am force-stop $PKG
   a logcat -c
   a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
   # one quoted string: words with spaces must survive adb's shell join
   a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SRC \
-    --es words '${SW%%|*}' --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es words '${SW%%|*}' --es npu_perf ${NPU_PERF:-burst} --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
     --es switch_words '$SW' --es tag $TAG" >/dev/null
   deadline=$(( $(date +%s) + DUR + 180 ))
   mid=$(( $(date +%s) + DUR / 2 ))

@@ -12,6 +12,87 @@ clean name is wanted, three alternatives with no Play title match and only 0 to 
 repos on the same day: **typeseek**, **spotword**, **findframe**. Not checked against trademarks
 or domains.
 
+## Speed fixes (2026-11-23): what changed and what to expect
+
+Baseline on the owner's S24+ the same day (`spike/results/20261123-130228-*`, NPU fp16 recipe): 6.6 fps
+in every camera run, `owl_image` p50 108 ms, `sam_encoder` 609 ms, `sam_decoder_per_object` 25 ms; the
+600 s soak (run 7) held 6.6 fps to the end with a peak PSS of 626 MB. Plan and sources:
+`docs/research/speed-and-quality-2026-11-23.md`. Five changes landed, in this order:
+
+1. **NPU performance mode.** Every NPU graph now gets `CompiledModel.QualcommOptions` (LiteRT 2.4.0
+   Kotlin API, checked in the AAR's classes): HTP `BURST` by default, `sustained`, `high` or `default`
+   through the `npu_perf` intent extra (and `NPU_PERF` in the spike script), QNN log level error. This
+   should remove the `Null Qualcomm options` line from logcat. The bench JSON records `npu_perf`.
+2. **Cheap input path.** Int8 image inputs are packed through a 256 entry lookup table (no floats, no
+   doubles, no allocation); this covers the w8a8 detector (its 118 ms preprocess) and new byte pixel
+   graphs (`*_fp16i8`: int8 input holding byte minus 128, scaled inside the graph, FP16 weights). One
+   rotate plus scale bitmap step per model input into reused bitmaps and pixel arrays, the camera frame
+   copied into one reused bitmap. GPU runs now read their outputs inside the timed run, so `owl_image`
+   on the GPU is real time instead of 1 ms. `owl_image_native` records LiteRT's own inference time.
+3. **Mask decoder.** The image embedding (and for EdgeTAM the two feature maps) is written once per
+   mask frame instead of once per object. A 4 box decoder exists and works (identical masks), but on
+   the S24 NPU it took 46.9 ms (MobileSAM) and 48.9 ms (EdgeTAM) per call against 4.05 ms and 5.50 ms
+   for one box, so the recipes keep the single box decoders; the app picks the batch size from the box
+   input shape, so either file works.
+4. **Two threads.** The camera thread copies, rotates, scales and packs into one of three reused slots;
+   the inference thread (display priority) only writes tensors and runs models. A waiting frame is
+   replaced by a newer one, so latency never grows; `frames_dropped` is in the bench JSON.
+5. **EdgeTAM masks** (Apache 2.0 code and checkpoint, `MODELS.md`). New NPU default recipe `edgetam`:
+   `owl_image_fp16i8`, `owl_text_fp16`, `edgetam_encoder_fp16i8`, `edgetam_decoder_fp16d`. MobileSAM stays
+   selectable as `variant=fp16i8` (same detector, byte pixel MobileSAM encoder, single box decoder), and
+   the old float input files stay as `variant=fp16`.
+
+Export and checks ran on the build server (`toolkit/.../export_fast.py`, report in
+`/srv/mistiq/agent/seeanything-dev/out/fast/report.json`):
+
+| check | result |
+|---|---|
+| EdgeTAM wrappers vs the upstream `SAM2ImagePredictor` (PyTorch, 3 images) | embedding max diff 2.2e-5, mask logit max diff 1.2e-4 |
+| MobileSAM 4 box decoder vs single box decoder (PyTorch) | max diff 2.9e-4 |
+| `owl_image_fp16i8` vs `owl_image_fp16` (LiteRT CPU, 12 COCO images) | class embedding cosine at least 0.9999999, box max diff 1.0e-4 |
+| MobileSAM byte pixel encoder vs PyTorch, mask IoU (43 objects) | mean 0.9997 |
+| EdgeTAM `fp16d` LiteRT vs EdgeTAM PyTorch, mask IoU | mean 0.999, 5th percentile 0.997 |
+| mask IoU against COCO ground truth, same 43 boxes | **EdgeTAM 0.830** (5th pct 0.650), MobileSAM 0.816 (5th pct 0.690) |
+| EdgeTAM decoder without the dynamic multimask switch, vs ground truth | 0.807, so the app uses the switch (`fp16d`) |
+
+AI Hub profiles on the cloud S24 (Snapdragon 8 Gen 3, TFLite QNN delegate, burst):
+
+| graph | ms | layers |
+|---|---|---|
+| `owl_image_fp16i8` | 25.53 | NPU 792, CPU 1 (the input cast) |
+| `edgetam_encoder_fp16i8` | **19.53** | NPU 408, CPU 1 |
+| `edgetam_decoder_fp16d` (one box) | **5.50** | NPU 437 |
+| `edgetam_decoder_fp16` (one box, no switch) | 5.16 | NPU 409 |
+| `edgetam_decoder_fp16b4n` (4 boxes, no switch) | 48.94 | NPU 449 |
+| `edgetam_decoder_fp16b4` (4 boxes, with switch) | failed to invoke | |
+| `sam_encoder_fp16i8` (MobileSAM, rank 4) | 146.12 | NPU 835, CPU 1 |
+| `sam_decoder_fp16b4` (MobileSAM, 4 boxes) | 46.94 | NPU 449 |
+
+**Expected on the phone (expectations only, not measured yet; the retest decides):**
+
+| number | today | expected after the fixes |
+|---|---|---|
+| `owl_image` p50 | 108 ms | 25 to 45 ms |
+| `owl_preprocess` (tensor write on the inference thread) | 15 ms | about 1 to 3 ms; packing moves to `prepare` on the camera thread, 5 to 15 ms, overlapped |
+| `text_encode` | 9 ms | 2 to 4 ms |
+| `sam_encoder` p50 | 609 ms (MobileSAM) | 20 to 35 ms (EdgeTAM); about 150 ms with `fp16i8` |
+| `sam_decoder_per_object` p50 | 25 ms | 6 to 9 ms (EdgeTAM, one box per call) |
+| `sam_decoder_write` per mask frame | (inside the per object time) | 5 to 15 ms: EdgeTAM's three feature maps are 13 MB of floats read back and written once |
+| camera fps, masks every 3rd frame | 6.6 | 15 to 22 |
+| camera fps, masks every frame | not measured with real objects | 9 to 13 |
+| fps in the last minute of the 300 s soak | 6.6 (600 s run) | 12 or more if burst does not throttle; if it does, rerun the soak with `NPU_PERF=sustained` |
+| peak PSS | 626 MB | under 600 MB (no per frame bitmaps or pixel arrays any more) |
+
+The first launch of each new recipe compiles its graphs on the phone again (new files); the spike
+warm up step covers that. Whether the log level option changes LiteRT's compile cache key was not
+checked, so the old `fp16` recipe may recompile once as well.
+
+Retest (owner's go, phone unlocked, real objects in front of the camera), from the repo root in Git Bash:
+
+    SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan retest --frames spike/bundle/frames
+
+The bundle `spike/bundle/models` now holds the new files too (866 MB in all; the retest pushes only the `edgetam` files, about 335 MB). `RETEST_VARIANT=fp16i8` runs the same plan with MobileSAM; `NPU_PERF=sustained` changes the HTP mode.
+
 ## What works
 
 * **Runtime text prompts on device, no re export.** OWL-ViT B/32 (Apache 2.0) is exported as two
