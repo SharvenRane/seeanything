@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Intent extras (all optional):
  *   backend      npu | gpu | cpu                 (default npu, falls back npu -> gpu -> cpu)
  *   npu_perf     burst | sustained | high | default   (HTP power mode, default burst)
- *   variant      fp32 | fp16 | int8dyn | w8a16 | w8a8   (default by backend, see ModelStore)
+ *   variant      edgetam | fp16i8 | fp32 | fp16 | int8dyn | w8a16 | w8a8   (default by backend, see ModelStore)
  *   words        comma separated words            (default "cup")
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
  *   masks        true | false                     (default true)
@@ -255,7 +255,7 @@ class MainActivity : AppCompatActivity() {
             .put("backend_requested", backend.name).put("npu_perf", npuPerf.name.lowercase()).put("variant", variant).put("source", source)
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
-            .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch)
+            .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch).put("mask_model", if (p.edgetam) "edgetam" else "mobilesam")
             .put("frames_dropped", framesDropped.get()).put("pipeline", if (source == "camera") "two_thread" else "one_thread")
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)

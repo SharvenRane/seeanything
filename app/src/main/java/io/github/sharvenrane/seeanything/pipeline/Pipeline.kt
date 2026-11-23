@@ -16,16 +16,22 @@ import java.io.File
 
 /** Where the exported files live on the device and which precision each backend loads by default. */
 class ModelStore(val dir: File) {
-    fun file(graph: String, variant: String) = File(dir, "${graph}_$variant.tflite")
+    fun file(stem: String) = File(dir, "$stem.tflite")
 
-    /** Graph -> file variant for a recipe name (see RECIPES). */
-    fun recipe(name: String): Map<String, String> = RECIPES[name] ?: GRAPHS.associateWith { name }
+    /** Role -> file stem for a recipe name (see RECIPES); a plain precision name means role_precision for all four. */
+    fun recipe(name: String): Map<String, String> = RECIPES[name] ?: GRAPHS.associateWith { "${it}_$name" }
 
     fun missing(recipe: String): List<String> =
-        recipe(recipe).map { (g, v) -> file(g, v) }.filter { !it.exists() }.map { it.name }
+        recipe(recipe).values.map { file(it) }.filter { !it.exists() }.map { it.name }
 
     companion object {
+        // roles; the two mask roles hold MobileSAM (sam_*) or EdgeTAM (edgetam_*) files
         val GRAPHS = listOf("owl_image", "owl_text", "sam_encoder", "sam_decoder")
+
+        // the EdgeTAM decoder file the edgetam recipe loads: one box per call with the image predictor's dynamic
+        // multimask switch, 5.50 ms fully on the S24 NPU (AI Hub). The 4 box exports took 49 ms per call, or failed to
+        // invoke with the switch, so a single box decoder called once per object is the fast path on the HTP.
+        const val EDGETAM_DECODER = "edgetam_decoder_fp16d"
 
         /**
          * Mixed precision recipes found by the drift report (docs/STATUS.md): the text tower runs once per
@@ -35,21 +41,30 @@ class ModelStore(val dir: File) {
          * the Snapdragon 8 Gen 3 NPU.
          */
         val RECIPES = mapOf(
-            "w8a16" to mapOf("owl_image" to "w8a16", "owl_text" to "fp16", "sam_encoder" to "w8a16", "sam_decoder" to "fp16"),
-            "w8a8" to mapOf("owl_image" to "w8a8", "owl_text" to "fp16", "sam_encoder" to "fp16", "sam_decoder" to "fp16"),
+            "w8a16" to roles("owl_image_w8a16", "owl_text_fp16", "sam_encoder_w8a16", "sam_decoder_fp16"),
+            "w8a8" to roles("owl_image_w8a8", "owl_text_fp16", "sam_encoder_fp16", "sam_decoder_fp16"),
             // FP16 weights with byte pixel inputs (int8 holding byte minus 128, scaled inside the graph): the phone
             // writes 1.8 MB of bytes per frame instead of 7 MB of floats; CPU check against the float input graphs:
             // class embedding cosine 0.9999999, mask IoU 0.9997 (toolkit export_fast)
-            // and the MobileSAM decoder for 4 boxes per call (identical masks to the single box decoder, IoU 1.0)
-            "fp16i8" to mapOf("owl_image" to "fp16i8", "owl_text" to "fp16", "sam_encoder" to "fp16i8", "sam_decoder" to "fp16b4"),
+            // MobileSAM keeps its single box decoder: the 4 box export (sam_decoder_fp16b4, identical masks) took
+            // 46.9 ms per call on the S24 NPU versus 4.05 ms for one box, so batching does not pay on the HTP;
+            // the embedding is still written once per mask frame. Kept as the fallback until EdgeTAM is proven.
+            "fp16i8" to roles("owl_image_fp16i8", "owl_text_fp16", "sam_encoder_fp16i8", "sam_decoder_fp16"),
+            // EdgeTAM image mode for masks (Apache 2.0 code and checkpoint): mean mask IoU against COCO ground
+            // truth 0.830 versus 0.816 for MobileSAM on the same 43 boxes (CPU), see docs/STATUS.md
+            "edgetam" to roles("owl_image_fp16i8", "owl_text_fp16", "edgetam_encoder_fp16i8", EDGETAM_DECODER),
         )
         fun defaultVariant(b: Backend) = when (b) {
             // FP16 everywhere: on the S24 NPU (AI Hub) the detector takes 24.4 ms with 0 hard flips in 30
             // images, while the w8a8 detector (9.7 ms) changed 28 of 30 answers; see docs/STATUS.md
-            Backend.NPU -> "fp16"
+            // NPU default since the speed fixes (2026-11-23): byte pixel OWL-ViT plus EdgeTAM masks, all FP16 weights;
+            // the old float input recipe stays available as variant=fp16, MobileSAM as variant=fp16i8
+            Backend.NPU -> "edgetam"
             Backend.GPU -> "fp16"
             Backend.CPU -> "int8dyn"
         }
+        private fun roles(vararg stems: String) = GRAPHS.zip(stems).toMap()
+
         fun of(ctx: Context) = ModelStore(File(ctx.getExternalFilesDir(null), "models"))
     }
 }
@@ -82,6 +97,9 @@ class Prepared internal constructor(owlBytes: Boolean, private val samBytes: Boo
     /** true when the mask encoder input is packed in this frame */
     var hasSam = false
     var samPlan: ImagePrep.SamPlan? = null
+    // frame pixels to the mask model frame: equal for MobileSAM (longest side to 1024), per axis for EdgeTAM (squash)
+    var samSx = 1f
+    var samSy = 1f
     internal val owl8: ByteArray? = if (owlBytes) ByteArray(OWL_N * 3) else null
     internal val owlF: FloatArray? = if (owlBytes) null else FloatArray(OWL_N * 3)
     // mask encoder buffers are allocated on the first mask frame (none at all with masks off)
@@ -113,18 +131,26 @@ class Pipeline(
     var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
 ) : Detector, AutoCloseable {
-    override val description get() = "OWL-ViT B/32 + MobileSAM, $variant, requested $backend, htp $npuPerf"
+    override val description get() = "OWL-ViT B/32 + ${if (edgetam) "EdgeTAM" else "MobileSAM"}, $variant, requested $backend, htp $npuPerf"
 
     private val files = store.recipe(variant)
-    val owlImage = LiteRtModel.load(ctx, store.file("owl_image", files.getValue("owl_image")).path, backend, npuPerf = npuPerf)
-    val owlText = LiteRtModel.load(ctx, store.file("owl_text", files.getValue("owl_text")).path, backend, npuPerf = npuPerf)
-    val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", files.getValue("sam_encoder")).path, backend, npuPerf = npuPerf)
-    val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", files.getValue("sam_decoder")).path, backend, npuPerf = npuPerf)
+    val owlImage = LiteRtModel.load(ctx, store.file(files.getValue("owl_image")).path, backend, npuPerf = npuPerf)
+    val owlText = LiteRtModel.load(ctx, store.file(files.getValue("owl_text")).path, backend, npuPerf = npuPerf)
+    val samEncoder = LiteRtModel.load(ctx, store.file(files.getValue("sam_encoder")).path, backend, npuPerf = npuPerf)
+    val samDecoder = LiteRtModel.load(ctx, store.file(files.getValue("sam_decoder")).path, backend, npuPerf = npuPerf)
 
     private val owlLut = owlImage.pixelLut(0)
     private val samLut = samEncoder.pixelLut(0)
+    /** EdgeTAM (SAM 2 image mode: squash to 1024, three feature maps) instead of MobileSAM in the mask roles. */
+    val edgetam = files.getValue("sam_encoder").startsWith("edgetam_")
+    // the box is the decoder's last input; the ones before it are the encoder outputs, matched by shape
+    private val boxInput = samDecoder.inputCount - 1
+    private val featureFor: IntArray = IntArray(boxInput) { k ->
+        val want = samDecoder.inputShape(k)
+        (0 until samEncoder.outputCount).firstOrNull { o -> want != null && samEncoder.outputShape(o)?.contentEquals(want) == true } ?: k
+    }
     /** Boxes per decoder call: 4 for the batched export (box input [4, 4]), 1 for the single box one ([1, 4]). */
-    val decoderBatch: Int = samDecoder.inputShape(1)?.takeIf { it.size == 2 && it[1] == 4 }?.get(0)?.coerceAtLeast(1) ?: 1
+    val decoderBatch: Int = samDecoder.inputShape(boxInput)?.takeIf { it.size == 2 && it[1] == 4 }?.get(0)?.coerceAtLeast(1) ?: 1
     private val boxBuf = FloatArray(decoderBatch * 4)
 
     private val cache = TextCache()
@@ -198,9 +224,19 @@ class Pipeline(
         if (owlLut != null) ImagePrep.argbToInt8(px, n * n, owlLut, into.owl8!!)
         else ImagePrep.argbToNhwc(px, n, n, into.owlF!!)
         into.hasSam = masksOn && wantSam
-        if (into.hasSam) {
+        if (into.hasSam && edgetam) {
+            // SAM 2 transforms: plain squash to 1024 x 1024, no padding
+            val s = ImagePrep.SAM_SIZE
+            into.samSx = s.toFloat() / w
+            into.samSy = s.toFloat() / h
+            val spx = samScaler.pixels(src, rotation, s, s)
+            if (samLut != null) ImagePrep.argbToInt8(spx, s * s, samLut, into.sam8!!)
+            else ImagePrep.argbToNhwc(spx, s, s, into.samF!!)
+        } else if (into.hasSam) {
             val plan = ImagePrep.samPlan(w, h)
             into.samPlan = plan
+            into.samSx = plan.scale
+            into.samSy = plan.scale
             val spx = samScaler.pixels(src, rotation, plan.newW, plan.newH)
             if (samLut != null) ImagePrep.samInputInt8(spx, plan.newW, plan.newH, samLut, into.sam8!!)
             else ImagePrep.samInput(spx, plan.newW, plan.newH, into.samF!!)
@@ -252,15 +288,17 @@ class Pipeline(
         if (masksOn && !f.hasSam) outlines.addAll(lastOutlines)
         if (masksOn && f.hasSam && dets.isEmpty()) lastOutlines = emptyList()
         if (maskNow) {
-            val plan = f.samPlan!!
+            val sx = f.samSx
+            val sy = f.samSy
             val sam8 = f.sam8
             if (sam8 != null) samEncoder.setInt8(0, sam8) else samEncoder.setFloat(0, f.samF!!)
             t = mark("sam_preprocess", t)
             samEncoder.run()
-            val emb = samEncoder.outFloat(0)
+            // MobileSAM: one embedding; EdgeTAM: the embedding plus two high resolution feature maps
+            val feats = Array(samEncoder.outputCount) { samEncoder.outFloat(it) }
             t = mark("sam_encoder", t)
-            // the embedding is written once per mask frame; the decoder never changes its inputs
-            samDecoder.setFloat(0, emb)
+            // written once per mask frame; the decoder never changes its inputs, so every box call reuses them
+            for (k in 0 until boxInput) samDecoder.setFloat(k, feats[featureFor[k]])
             t = mark("sam_decoder_write", t)
             for (chunk in dets.take(maxMasks).chunked(decoderBatch)) {
                 java.util.Arrays.fill(boxBuf, 0f)
@@ -269,13 +307,13 @@ class Pipeline(
                     val o = k * 4
                     if (k < chunk.size) {
                         val d = chunk[k]
-                        boxBuf[o] = d.x0 * plan.scale; boxBuf[o + 1] = d.y0 * plan.scale
-                        boxBuf[o + 2] = d.x1 * plan.scale; boxBuf[o + 3] = d.y1 * plan.scale
+                        boxBuf[o] = d.x0 * sx; boxBuf[o + 1] = d.y0 * sy
+                        boxBuf[o + 2] = d.x1 * sx; boxBuf[o + 3] = d.y1 * sy
                     } else {
                         boxBuf[o + 2] = 1f; boxBuf[o + 3] = 1f
                     }
                 }
-                samDecoder.setFloat(1, boxBuf)
+                samDecoder.setFloat(boxInput, boxBuf)
                 val td = System.nanoTime()
                 samDecoder.run()
                 val logits = samDecoder.outFloat(0)
@@ -286,7 +324,10 @@ class Pipeline(
                 repeat(chunk.size) { stats.add("sam_decoder_per_object", callMs / chunk.size) }
                 val tp = System.nanoTime()
                 chunk.forEachIndexed { k, d ->
-                    outlines.add(Outline(d, MaskPost.outline(logits, w, h, plan.scale, k * MaskPost.LOW * MaskPost.LOW)))
+                    val off = k * MaskPost.LOW * MaskPost.LOW
+                    val pts = if (edgetam) MaskPost.outlineSquashed(logits, w, h, off)
+                    else MaskPost.outline(logits, w, h, f.samPlan!!.scale, off)
+                    outlines.add(Outline(d, pts))
                 }
                 mark("outline", tp)
             }

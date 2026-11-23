@@ -4,7 +4,7 @@
 #   spike/push_models.sh SERIAL MODEL_DIR RECIPE [RECIPE ...] [--frames DIR]
 #
 # SERIAL is required (never defaults to "whatever device is attached"). RECIPE is one of
-# fp32 fp16 int8dyn w8a16 w8a8; the mixed recipes pull the files the app's ModelStore.RECIPES names.
+# fp32 fp16 int8dyn w8a16 w8a8 fp16i8 edgetam; the mixed recipes pull the files the app's ModelStore.RECIPES names.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1  # Git Bash on Windows would rewrite /sdcard paths
 ADB=${ADB:-adb}
@@ -26,7 +26,8 @@ files_for() {
   case "$1" in
     w8a16) echo owl_image_w8a16 owl_text_fp16 sam_encoder_w8a16 sam_decoder_fp16 ;;
     w8a8) echo owl_image_w8a8 owl_text_fp16 sam_encoder_fp16 sam_decoder_fp16 ;;
-    fp16i8) echo owl_image_fp16i8 owl_text_fp16 sam_encoder_fp16i8 sam_decoder_fp16b4 ;;
+    fp16i8) echo owl_image_fp16i8 owl_text_fp16 sam_encoder_fp16i8 sam_decoder_fp16 ;;
+    edgetam) echo owl_image_fp16i8 owl_text_fp16 edgetam_encoder_fp16i8 edgetam_decoder_fp16d ;;
     *) echo owl_image_$1 owl_text_$1 sam_encoder_$1 sam_decoder_$1 ;;
   esac
 }

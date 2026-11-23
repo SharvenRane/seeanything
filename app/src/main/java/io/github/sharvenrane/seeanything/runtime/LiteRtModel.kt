@@ -78,6 +78,8 @@ class LiteRtModel private constructor(
     /** Shape of input i from the sidecar, or null for files exported before shapes were recorded. */
     fun inputShape(i: Int): IntArray? = inSpec.getOrNull(i)?.shape
 
+    fun outputShape(i: Int): IntArray? = outSpec.getOrNull(i)?.shape
+
     /**
      * Byte to int8 lookup table for an int8 image input (the w8a8 graphs and the byte pixel graphs), or null
      * when input i takes floats. Packing a frame is then one table lookup per channel byte.

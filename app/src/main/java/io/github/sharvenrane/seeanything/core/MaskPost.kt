@@ -32,15 +32,27 @@ object MaskPost {
     /** Flat (x, y) pairs in frame pixels at cell centres. */
     fun outline(logits: FloatArray, frameW: Int, frameH: Int, scale: Float, offset: Int = 0): FloatArray {
         val r = validRegion(frameW, frameH, scale)
-        val m = inside(logits, r, offset)
+        val k = CELL / scale
+        return border(inside(logits, r, offset), r, k, k)
+    }
+
+    /**
+     * EdgeTAM (SAM 2) masks: the frame was squashed to 1024 x 1024, so the whole 256 grid is image and a
+     * cell is frameW / 256 wide and frameH / 256 tall.
+     */
+    fun outlineSquashed(logits: FloatArray, frameW: Int, frameH: Int, offset: Int = 0): FloatArray {
+        val r = Region(LOW, LOW)
+        return border(inside(logits, r, offset), r, frameW / LOW.toFloat(), frameH / LOW.toFloat())
+    }
+
+    private fun border(m: BooleanArray, r: Region, kx: Float, ky: Float): FloatArray {
         val pts = ArrayList<Float>()
         fun on(x: Int, y: Int) = x >= 0 && y >= 0 && x < r.w && y < r.h && m[y * r.w + x]
-        val k = CELL / scale
         for (y in 0 until r.h) for (x in 0 until r.w) {
             if (!m[y * r.w + x]) continue
             if (!on(x - 1, y) || !on(x + 1, y) || !on(x, y - 1) || !on(x, y + 1)) {
-                pts.add((x + 0.5f) * k)
-                pts.add((y + 0.5f) * k)
+                pts.add((x + 0.5f) * kx)
+                pts.add((y + 0.5f) * ky)
             }
         }
         return pts.toFloatArray()

@@ -97,6 +97,17 @@ class MaskPostTest {
     }
 
     @Test
+    fun squashedOutlineScalesEachAxisToTheFrame() {
+        // EdgeTAM: 640 x 480 frame squashed to 1024, so a cell is 2.5 px wide and 1.875 px tall; no padding region
+        val pts = MaskPost.outlineSquashed(square(0, 250, 2, 256), 640, 480)
+        val xs = pts.filterIndexed { i, _ -> i % 2 == 0 }.toSet()
+        val ys = pts.filterIndexed { i, _ -> i % 2 == 1 }.toSet()
+        assertEquals(setOf(1.25f, 3.75f), xs)
+        assertEquals(250.5f * 1.875f, ys.min(), 1e-4f)
+        assertEquals(255.5f * 1.875f, ys.max(), 1e-4f)
+    }
+
+    @Test
     fun outlineReadsOneRowOfABatchedOutput() {
         val one = square(10, 10, 20, 20)
         val batch = FloatArray(3 * one.size) { -5f }

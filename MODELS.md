@@ -10,7 +10,7 @@ live on 2026-11-22 (GitHub license API, Hugging Face model card metadata).
 | OWL-ViT B/32 (`google/owlvit-base-patch32`) | open vocabulary detector, image tower and its own CLIP text tower | Apache 2.0 (google-research/scenic) | Apache 2.0 (Hugging Face card) | https://huggingface.co/google/owlvit-base-patch32 | no | default backend |
 | CLIP BPE vocabulary and merges (from the OWL-ViT repo) | tokenizer assets for runtime words | MIT (openai/CLIP) | n/a | same repo | yes, about 1.6 MB, allowed | default backend |
 | MobileSAM (`vit_t`) | box prompted masks | Apache 2.0 | Apache 2.0 (weights in the same repo) | https://github.com/ChaoningZhang/MobileSAM | no | default backend |
-| EdgeTAM | masks plus tracking memory between detector frames | Apache 2.0 | Apache 2.0 | https://github.com/facebookresearch/EdgeTAM | no | planned, not exported yet |
+| EdgeTAM (`checkpoints/edgetam.pt`, repo commit 7711e01) | box prompted masks in image mode (encoder plus box decoder); tracking memory later | Apache 2.0 | Apache 2.0 (README: "The EdgeTAM model checkpoints and code are licensed under Apache 2.0", checked 2026-11-23) | https://github.com/facebookresearch/EdgeTAM | no | default mask model of the `edgetam` recipe; MobileSAM stays as the `fp16i8` fallback until EdgeTAM is proven on the phone |
 | YOLOE seg (Ultralytics) | optional fast path | AGPL 3.0 | AGPL 3.0 (enterprise license for closed use) | https://github.com/ultralytics/ultralytics | never | stub only: user downloaded at their own choice |
 | MobileCLIP / MobileCLIP2 (text encoder YOLOE needs) | optional fast path | MIT code | Apple ML Research model terms, research only, no commercial products | https://github.com/apple/ml-mobileclip | never | stub only; the reason YOLOE is not the default |
 

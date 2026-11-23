@@ -261,11 +261,14 @@ class EdgeTamBoxDecoder(nn.Module):
     when no box tensor is given) are constants, so they are folded into buffers here; only the corner
     positional encoding depends on the input."""
 
-    def __init__(self, model):
+    def __init__(self, model, dynamic: bool = True):
         super().__init__()
         pe = model.sam_prompt_encoder
         self.pe = pe
         self.dec = model.sam_mask_decoder
+        # dynamic=False skips the stability based switch to a multimask output (data dependent selection
+        # that the S24 QNN delegate failed to invoke) and always returns the single mask token output
+        self.dynamic = dynamic
         const = torch.stack([pe.point_embeddings[2].weight[0], pe.point_embeddings[3].weight[0],
                              pe.not_a_point_embed.weight[0]])
         self.register_buffer("const", const.unsqueeze(0).detach().clone())  # [1, 3, 256]
@@ -281,6 +284,16 @@ class EdgeTamBoxDecoder(nn.Module):
         corner = self.pe.pe_layer._pe_encoding(pts)  # [B, 2, 256]
         pad = torch.zeros_like(corner[:, :1])  # the padding point's encoding is zeroed upstream
         sparse = torch.cat([corner, pad], dim=1) + self.const
+        if not self.dynamic:
+            masks, iou, _, _ = self.dec.predict_masks(
+                image_embeddings=image_embed,
+                image_pe=self.image_pe,
+                sparse_prompt_embeddings=sparse,
+                dense_prompt_embeddings=self.dense,
+                repeat_image=True,
+                high_res_features=[high_res_0, high_res_1],
+            )
+            return masks[:, 0], iou[:, 0]
         masks, iou, _, _ = self.dec(
             image_embeddings=image_embed,
             image_pe=self.image_pe,
