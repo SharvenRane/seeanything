@@ -7,6 +7,7 @@ import android.os.Debug
 import android.os.PowerManager
 import io.github.sharvenrane.seeanything.core.LatencyStats
 import io.github.sharvenrane.seeanything.pipeline.FrameResult
+import io.github.sharvenrane.seeanything.pipeline.batteryTempC
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -71,7 +72,8 @@ class BenchRecorder(private val ctx: Context, val cfg: BenchConfig, private val 
         memory.put(JSONObject().put("t_s", (now - t0) / 1000.0).put("pss_mb", pss).put("native_heap_mb", nativeHeap))
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         thermal.put(JSONObject().put("t_s", (now - t0) / 1000.0).put("status", pm.currentThermalStatus)
-            .put("headroom_10s", num(pm.getThermalHeadroom(10).toDouble())))
+            .put("headroom_10s", num(pm.getThermalHeadroom(10).toDouble()))
+            .put("battery_c", num(batteryTempC(ctx).toDouble())))
     }
 
     fun write(extra: JSONObject): File {

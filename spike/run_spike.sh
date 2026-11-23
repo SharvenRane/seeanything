@@ -17,8 +17,12 @@
 #          edgetam: float input OWL-ViT fp16, EdgeTAM masks; fp16 = the same detector with MobileSAM): 60 s camera,
 #          60 s images, 60 s camera with masks every 3rd frame, then a 300 s camera soak with masks every
 #          3rd frame (about 15 minutes with warm up and cool downs)
+#   soak   edgetam, thermal_policy adaptive, one 600 s camera run with masks every 3rd frame; run it
+#          with the phone UNPLUGGED (charging heat skews the thermal result)
 #
-# NPU_PERF (burst, sustained, high, default; default burst) sets the HTP performance mode of every run.
+# NPU_PERF (burst, sustained, high, default; default burst) sets the HTP performance mode of every run,
+# THERMAL_POLICY (adaptive, off; default adaptive) the app's thermal policy. Every run also logs
+# dumpsys battery (temperature, power source) every 30 s into <tag>_battery_temps.txt.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 ADB=${ADB:-adb}
@@ -28,7 +32,9 @@ SERIAL=${1:?serial required (adb devices -l)}
 MODELS=${2:?model dir required}
 shift 2
 PLAN=quick; APK="$HERE/../app/build/outputs/apk/debug/seeanything-debug.apk"; SOURCE=camera; FRAMES=""; ALLOW_EMU=0
-OUT="$HERE/results/$(date +%Y%m%d-%H%M%S)-$SERIAL"
+# results folder: an ip:port serial (wireless debugging) has a colon, which a Windows folder name cannot hold
+SAFE_SERIAL=$(printf %s "$SERIAL" | tr -c 'A-Za-z0-9._-' _)
+OUT="$HERE/results/$(date +%Y%m%d-%H%M%S)-$SAFE_SERIAL"
 while [ $# -gt 0 ]; do
   case "$1" in
     --plan) PLAN=$2; shift 2 ;;
@@ -66,9 +72,16 @@ case "$PLAN" in
   full) RUNS="npu:fp16:60:10:camera npu:fp16:60:10:images npu:fp16:60:10:camera:3 npu:w8a8:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:fp16:600:30:camera:3" ;;
   retest) RV=${RETEST_VARIANT:-edgetam}
           RUNS="npu:$RV:60:10:camera npu:$RV:60:10:images npu:$RV:60:10:camera:3 npu:$RV:300:30:camera:3" ;;
+  soak) RUNS="npu:edgetam:600:30:camera:3" ;;
   emu) RUNS="cpu:int8dyn:60:10:images" ;;
-  *) echo "plan must be quick, full, retest or emu"; exit 2 ;;
+  *) echo "plan must be quick, full, retest, soak or emu"; exit 2 ;;
 esac
+if [ "$PLAN" = soak ]; then
+  echo ">> soak plan: run it with the phone UNPLUGGED (no charger, no USB power), on wireless debugging"
+  if a shell dumpsys battery | grep -q -E "(AC|USB|Wireless) powered: true"; then
+    echo ">> the phone reports it is powered right now: unplug it, then press enter (or ctrl c to stop)"; read -r _
+  fi
+fi
 RECIPES=$(for r in $RUNS; do echo "$r" | cut -d: -f2; done | sort -u | tr '\n' ' ')
 if echo "$RUNS" | grep -q images && [ -z "$FRAMES" ] && [ "$SOURCE" != images ]; then
   echo "note: the images run needs frames on the device; pass --frames DIR (COCO val images with cats, cups, books)"
@@ -128,9 +141,10 @@ for r in $RUNS; do
   a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
   # one quoted string: words with spaces must survive adb's shell join
   a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SRC \
-    --es words '${SW%%|*}' --es npu_perf ${NPU_PERF:-burst} --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es words '${SW%%|*}' --es npu_perf ${NPU_PERF:-burst} --es thermal_policy ${THERMAL_POLICY:-adaptive} --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
     --es switch_words '$SW' --es tag $TAG" >/dev/null
   deadline=$(( $(date +%s) + DUR + 180 ))
+  next_batt=0
   mid=$(( $(date +%s) + DUR / 2 ))
   shot=0
   while :; do
@@ -141,13 +155,18 @@ for r in $RUNS; do
       a shell dumpsys meminfo $PKG > "$OUT/${TAG}_meminfo.txt" || true
       shot=1
     fi
+    if [ "$(date +%s)" -ge $next_batt ]; then
+      { echo "t=$(date +%H:%M:%S)"; a shell dumpsys battery | grep -E "temperature|health|status|powered|level" || true; } >> "$OUT/${TAG}_battery_temps.txt"
+      next_batt=$(( $(date +%s) + 30 ))
+    fi
     [ "$(date +%s)" -lt $deadline ] || { echo "timed out waiting for $TAG"; break; }
     sleep 5
   done
   a logcat -d > "$OUT/${TAG}_logcat.txt"
   a shell dumpsys thermalservice > "$OUT/${TAG}_thermal.txt" || true
   a shell dumpsys battery > "$OUT/${TAG}_battery_after.txt"
-  a pull "/sdcard/Android/data/$PKG/files/bench/$TAG.json" "$OUT/" >/dev/null 2>&1 || echo "no JSON for $TAG"
+  MSYS_NO_PATHCONV=1 a pull "/sdcard/Android/data/$PKG/files/bench/$TAG.json" "$OUT/$TAG.json" >/dev/null 2>&1 || echo "no JSON for $TAG"
+  [ -s "$OUT/$TAG.json" ] || echo "WARNING: $TAG.json is missing or empty in $OUT"
   grep -E "FATAL EXCEPTION|SIGSEGV|SIGABRT" "$OUT/${TAG}_logcat.txt" | head -3 || true
   a shell am force-stop $PKG
   if [ "$KIND" = phone ]; then echo "cool down 90 s"; sleep 90; fi

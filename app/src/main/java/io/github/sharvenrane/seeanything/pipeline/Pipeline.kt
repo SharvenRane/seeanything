@@ -122,11 +122,11 @@ class Prepared internal constructor(owlBytes: Boolean, private val samBytes: Boo
  * head, masks). Call prepare from one thread and infer from one thread (they may be the same one).
  */
 class Pipeline(
-    ctx: Context,
+    private val ctx: Context,
     val store: ModelStore,
     val backend: Backend,
     val variant: String,
-    val npuPerf: NpuPerf = NpuPerf.BURST,
+    npuPerf: NpuPerf = NpuPerf.BURST,
     private val tokenizer: ClipTokenizer,
     private val prompt: String = "a photo of a {}",
     @Volatile var masksOn: Boolean = true,
@@ -136,11 +136,41 @@ class Pipeline(
 ) : Detector, AutoCloseable {
     override val description get() = "OWL-ViT B/32 + ${if (edgetam) "EdgeTAM" else "MobileSAM"}, $variant, requested $backend, htp $npuPerf"
 
+    /** HTP mode the NPU graphs currently run with; changed by setNpuPerf (thermal policy). */
+    var npuPerf: NpuPerf = npuPerf
+        private set
+
     private val files = store.recipe(variant)
-    val owlImage = LiteRtModel.load(ctx, store.file(files.getValue("owl_image")).path, backend, npuPerf = npuPerf)
-    val owlText = LiteRtModel.load(ctx, store.file(files.getValue("owl_text")).path, backend, npuPerf = npuPerf)
-    val samEncoder = LiteRtModel.load(ctx, store.file(files.getValue("sam_encoder")).path, backend, npuPerf = npuPerf)
-    val samDecoder = LiteRtModel.load(ctx, store.file(files.getValue("sam_decoder")).path, backend, npuPerf = npuPerf)
+    var owlImage = load("owl_image", npuPerf)
+        private set
+    var owlText = load("owl_text", npuPerf)
+        private set
+    var samEncoder = load("sam_encoder", npuPerf)
+        private set
+    var samDecoder = load("sam_decoder", npuPerf)
+        private set
+
+    private fun load(role: String, perf: NpuPerf) =
+        LiteRtModel.load(ctx, store.file(files.getValue(role)).path, backend, npuPerf = perf)
+
+    /**
+     * Switches the HTP performance mode. LiteRT 2.4.0 takes Qualcomm options only when a CompiledModel is
+     * created, so every graph that runs on the NPU is reloaded with the new options (the compiled graph comes
+     * from LiteRT's on device cache: about 0.8 s for all four on the S24+ after warm up). Inputs and
+     * outputs keep their shapes, so prepared slots stay valid. Call on the inference thread. Returns ms.
+     */
+    fun setNpuPerf(perf: NpuPerf): Double {
+        if (perf == npuPerf) return 0.0
+        val t0 = System.nanoTime()
+        if (owlImage.active == Backend.NPU) owlImage = load("owl_image", perf).also { owlImage.close() }
+        if (owlText.active == Backend.NPU) owlText = load("owl_text", perf).also { owlText.close() }
+        if (samEncoder.active == Backend.NPU) samEncoder = load("sam_encoder", perf).also { samEncoder.close() }
+        if (samDecoder.active == Backend.NPU) samDecoder = load("sam_decoder", perf).also { samDecoder.close() }
+        npuPerf = perf
+        val ms = (System.nanoTime() - t0) / 1e6
+        stats.add("npu_perf_switch", ms)
+        return ms
+    }
 
     private val owlLut = owlImage.pixelLut(0)
     private val samLut = samEncoder.pixelLut(0)

@@ -36,6 +36,7 @@ import io.github.sharvenrane.seeanything.pipeline.FrameResult
 import io.github.sharvenrane.seeanything.pipeline.ModelStore
 import io.github.sharvenrane.seeanything.pipeline.Pipeline
 import io.github.sharvenrane.seeanything.pipeline.Prepared
+import io.github.sharvenrane.seeanything.pipeline.ThermalGovernor
 import io.github.sharvenrane.seeanything.runtime.Backend
 import io.github.sharvenrane.seeanything.runtime.NpuPerf
 import io.github.sharvenrane.seeanything.ui.OverlayView
@@ -52,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Intent extras (all optional):
  *   backend      npu | gpu | cpu                 (default npu, falls back npu -> gpu -> cpu)
  *   npu_perf     burst | sustained | high | default   (HTP power mode, default burst)
+ *   thermal_policy adaptive | off                  (default adaptive: burst, then sustained, then throttled)
  *   variant      edgetam | fp16i8 | fp32 | fp16 | int8dyn | w8a16 | w8a8   (default by backend, see ModelStore)
  *   words        comma separated words            (default "cup")
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
@@ -89,6 +91,8 @@ class MainActivity : AppCompatActivity() {
     private val variant by lazy { args.getString("variant") ?: ModelStore.defaultVariant(backend) }
     private val source by lazy { args.getString("source") ?: "camera" }
     private val npuPerf by lazy { NpuPerf.parse(args.getString("npu_perf")) }
+    private val thermalAdaptive by lazy { (args.getString("thermal_policy") ?: "adaptive").lowercase() != "off" }
+    private var thermal: ThermalGovernor? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true),
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
+            thermal = ThermalGovernor(this, thermalAdaptive, npuPerf, p.maskEvery).also { it.start() }
             val textMs = p.setWords(words)
             Log.i(TAG, "pipeline ready: ${p.description}, active ${p.activeBackends()}, load ms ${p.loadMs()}, first words $textMs ms")
             if (args.getBoolean("bench", false)) {
@@ -199,8 +204,13 @@ class MainActivity : AppCompatActivity() {
         val bitmaps = files.map { BitmapFactory.decodeFile(it.path) }
         var i = 0
         while (running) {
-            val bmp = bitmaps[i % bitmaps.size]
-            handleFrame(p, bmp) { p.process(bmp, 0) }
+            if (thermal?.skipFrame() == true) {
+                // throttled: idle for one frame time instead of running every frame
+                Thread.sleep((p.stats.last("frame_total") ?: 50.0).toLong())
+            } else {
+                val bmp = bitmaps[i % bitmaps.size]
+                handleFrame(p, bmp) { p.process(bmp, 0) }
+            }
             i++
             if (bench?.let { checkBench(it, p) } == true) break
         }
@@ -225,6 +235,7 @@ class MainActivity : AppCompatActivity() {
         val f = fps.tick(System.currentTimeMillis())
         bench?.onFrame(r)
         overlay.show(r, shown, hud(p, r, f))
+        thermal?.tick(p)
         if (bench == null && r.detections.isNotEmpty() && (System.currentTimeMillis() / 1000) % 5 == 0L) {
             Log.d(TAG, "frame: ${r.detections.size} detections, ${r.outlines.size} outlines, ${"%.1f".format(r.totalMs)} ms")
         }
@@ -256,6 +267,7 @@ class MainActivity : AppCompatActivity() {
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
             .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch).put("mask_model", if (p.edgetam) "edgetam" else "mobilesam")
+            .also { j -> thermal?.toJson(p)?.let { tj -> for (k in tj.keys()) j.put(k, tj.get(k)) } }
             .put("frames_dropped", framesDropped.get()).put("pipeline", if (source == "camera") "two_thread" else "one_thread")
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
@@ -331,6 +343,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun pack(p: Pipeline, img: ImageProxy): Prepared? {
         if (!running) return null
+        if (thermal?.skipFrame() == true) return null
         val slot = freeSlots.poll()
         if (slot == null) {
             framesDropped.incrementAndGet()
@@ -395,6 +408,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         running = false
+        thermal?.stop()
         infer.execute { pipeline?.close() }
         infer.shutdown()
         camera.shutdown()

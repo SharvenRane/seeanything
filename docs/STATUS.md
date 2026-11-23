@@ -100,6 +100,39 @@ The first launch of each new recipe compiles its graphs on the phone again (new 
 warm up step covers that. Whether the log level option changes LiteRT's compile cache key was not
 checked, so the old `fp16` recipe may recompile once as well.
 
+**Thermal policy (added 2026-11-23 after the first retest).** With burst on every graph, the 300 s soak
+held about 15 fps but took the S24+ battery to 56 C while charging, Android flagged battery health
+"overheat" and stopped charging, thermal status reached 4 to 5, and on a later 90 s run One UI killed 6
+apps for overheating. Not shippable, so the app now has `thermal_policy=adaptive` (default; `off` keeps
+the requested mode and cadence and only records readings):
+
+| mode | enters when (any of) | NPU and cadence | leaves for the level below when (all of, for 30 s) |
+|---|---|---|---|
+| burst | start | `npu_perf` as requested (burst by default) | |
+| sustained | status 2 (moderate) or more, headroom 0.75 or more, battery 42 C or more | HTP `SUSTAINED_HIGH_PERFORMANCE` | status 1 or less, headroom under 0.60, battery under 39 C |
+| throttled | status 3 (severe) or more, headroom 0.95 or more, battery 45 C or more | sustained, detector on every 2nd frame, mask encoder at twice the interval | status 2 or less, headroom under 0.85, battery under 42 C |
+
+Readings: `PowerManager.getCurrentThermalStatus`, `getThermalHeadroom(10)` and the battery temperature
+from the sticky `ACTION_BATTERY_CHANGED` broadcast, every 2 s and at once when the thermal status
+listener fires. Going up is immediate and may skip a level; going down is one level at a time after 30 s
+of cool readings, so it does not flap. LiteRT 2.4.0 takes Qualcomm options only when a CompiledModel is
+created, so a switch reloads the NPU graphs from LiteRT's on device cache (about 0.8 s for all four on
+the S24+ after warm up, from the 13:05 logcat); the reload time is in each event. The bench JSON gets
+`thermal_policy`, `thermal_events` (time, from, to, reason, status, headroom, battery C, HTP mode, reload
+ms, mask interval), `thermal_mode_seconds`, `frames_skipped_thermal`, `npu_perf_final`, and every thermal
+sample now carries `battery_c`. The thresholds are first guesses; the soak run tunes them.
+**Expected (not measured):** burst for the first one to three minutes, then sustained; on the phone
+unplugged, battery under 45 C over 600 s and fps in the last minute 10 to 15.
+
+Thermal soak (phone UNPLUGGED, wireless debugging, real objects in view):
+
+    SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan soak
+
+`THERMAL_POLICY=off` runs the same soak without the policy for comparison (let the phone cool first).
+Every run also writes `dumpsys battery` every 30 s to `<tag>_battery_temps.txt`. A serial with a colon
+(`ip:port`) now gets a Windows safe results folder (`10.0.0.129_44231`); the old folder name with a colon
+is why today's JSON pulls silently failed.
+
 Retest (owner's go, phone unlocked, real objects in front of the camera), from the repo root in Git Bash:
 
     SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan retest --frames spike/bundle/frames
