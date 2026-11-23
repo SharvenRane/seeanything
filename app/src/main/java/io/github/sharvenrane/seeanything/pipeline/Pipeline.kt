@@ -38,7 +38,9 @@ class ModelStore(val dir: File) {
             "w8a8" to mapOf("owl_image" to "w8a8", "owl_text" to "fp16", "sam_encoder" to "fp16", "sam_decoder" to "fp16"),
         )
         fun defaultVariant(b: Backend) = when (b) {
-            Backend.NPU -> "w8a16" // what Qualcomm profiles OWL-ViT with on HTP
+            // FP16 everywhere: on the S24 NPU (AI Hub) the detector takes 24.4 ms with 0 hard flips in 30
+            // images, while the w8a8 detector (9.7 ms) changed 28 of 30 answers; see docs/STATUS.md
+            Backend.NPU -> "fp16"
             Backend.GPU -> "fp16"
             Backend.CPU -> "int8dyn"
         }

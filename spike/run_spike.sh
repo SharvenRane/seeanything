@@ -9,9 +9,9 @@
 # only (x86, no Snapdragon NPU or GPU), never performance numbers.
 #
 # Plans (each run: bench mode, masks on, words switch on a schedule, JSON pulled after):
-#   quick  60 s each: npu/w8a8 camera, images, and camera with masks every 3rd frame,
-#          npu/fp16, gpu/fp16, cpu/int8dyn (about 12 minutes with cool downs)
-#   full   quick + a 600 s soak on npu/w8a8 camera, masks every 3rd frame, word switch every 30 s
+#   quick  60 s each: npu/fp16 camera, images, and camera with masks every 3rd frame, npu/w8a8,
+#          gpu/fp16, cpu/int8dyn (about 12 minutes with cool downs)
+#   full   quick + a 600 s soak on npu/fp16 camera, masks every 3rd frame, word switch every 30 s
 #          (about 25 minutes)
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -56,8 +56,8 @@ a install -r -t "$APK" | tail -1
 a shell pm grant $PKG android.permission.CAMERA || true
 
 case "$PLAN" in
-  quick) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:w8a8:60:10:camera:3 npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
-  full) RUNS="npu:w8a8:60:10:camera npu:w8a8:60:10:images npu:w8a8:60:10:camera:3 npu:fp16:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:w8a8:600:30:camera:3" ;;
+  quick) RUNS="npu:fp16:60:10:camera npu:fp16:60:10:images npu:fp16:60:10:camera:3 npu:w8a8:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera" ;;
+  full) RUNS="npu:fp16:60:10:camera npu:fp16:60:10:images npu:fp16:60:10:camera:3 npu:w8a8:60:10:camera gpu:fp16:60:10:camera cpu:int8dyn:60:10:camera npu:fp16:600:30:camera:3" ;;
   emu) RUNS="cpu:int8dyn:60:10:images" ;;
   *) echo "plan must be quick, full or emu"; exit 2 ;;
 esac

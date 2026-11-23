@@ -207,10 +207,11 @@ is sideloaded and can be removed afterwards with `adb uninstall io.github.sharve
    serial looks like `adb-R5CX22EK2HE-..._adb-tls-connect._tcp`).
 4. Run, from the repo root in Git Bash, with the owner's go for that run:
    `SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan full --frames spike/bundle/frames`
-   The script installs the APK, grants the camera permission, pushes the w8a8, fp16 and int8dyn
-   recipes and the frames, keeps the screen on, and runs: npu/w8a8 camera 60 s, npu/w8a8 images
-   60 s (masks always exercised), npu/fp16 camera 60 s, gpu/fp16 camera 60 s, cpu/int8dyn camera
-   60 s, then a 600 s npu/w8a8 soak with a word switch every 30 s, with 90 s cool downs. Results go
+   The script installs the APK, grants the camera permission, pushes the fp16, w8a8 and int8dyn
+   recipes and the frames, keeps the screen on, and runs 60 s each: npu/fp16 camera, npu/fp16
+   images (masks always exercised), npu/fp16 camera with the mask encoder every third frame,
+   npu/w8a8 camera, gpu/fp16 camera, cpu/int8dyn camera; then a 600 s npu/fp16 soak with masks
+   every third frame and a word switch every 30 s, with 90 s cool downs between runs. Results go
    to `spike/results/<timestamp>-<serial>/` (one JSON per run, logcat, meminfo, thermal, battery,
    a mid run screenshot).
 5. Grade: copy the results folder to the build server and run

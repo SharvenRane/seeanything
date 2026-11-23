@@ -1,0 +1,106 @@
+{
+ "device": "Samsung Galaxy S24",
+ "n_owl_images": 30,
+ "n_sam_images": 12,
+ "targets": {
+  "npu_img-w8a8_text-fp16_enc-fp16_dec-fp16": {
+   "text_cos_mean": 0.999994872121059,
+   "detector_flip": {
+    "n": 30,
+    "k": 28,
+    "rate": 0.9333333333333333,
+    "ci_exact": [
+     0.7792645984770381,
+     0.9918218655393437
+    ],
+    "ci_boot": [
+     0.8333333333333334,
+     1.0
+    ]
+   },
+   "detector_hard_flip": {
+    "n": 30,
+    "k": 23,
+    "rate": 0.7666666666666667,
+    "ci_exact": [
+     0.5771634770217805,
+     0.9006621350419802
+    ],
+    "ci_boot": [
+     0.6,
+     0.9
+    ]
+   },
+   "detector_box_changes": 197,
+   "mask_objects": 43,
+   "mask_iou_mean": 0.9853060662019393,
+   "mask_iou_p05": 0.9502289559801383
+  },
+  "npu_img-fp16_text-fp16_enc-fp16_dec-fp16": {
+   "text_cos_mean": 0.999994872121059,
+   "detector_flip": {
+    "n": 30,
+    "k": 6,
+    "rate": 0.2,
+    "ci_exact": [
+     0.07713551200106562,
+     0.3856665109966071
+    ],
+    "ci_boot": [
+     0.1,
+     0.3333333333333333
+    ]
+   },
+   "detector_hard_flip": {
+    "n": 30,
+    "k": 0,
+    "rate": 0.0,
+    "ci_exact": [
+     0.0,
+     0.11570330822202778
+    ],
+    "ci_boot": [
+     0.0,
+     0.0
+    ]
+   },
+   "detector_box_changes": 8,
+   "mask_objects": 43,
+   "mask_iou_mean": 0.9853060662019393,
+   "mask_iou_p05": 0.9502289559801383
+  },
+  "npu_img-w8a8_text-fp16_enc-fp16_dec-w8a8": {
+   "text_cos_mean": 0.999994872121059,
+   "detector_flip": {
+    "n": 30,
+    "k": 28,
+    "rate": 0.9333333333333333,
+    "ci_exact": [
+     0.7792645984770381,
+     0.9918218655393437
+    ],
+    "ci_boot": [
+     0.8333333333333334,
+     1.0
+    ]
+   },
+   "detector_hard_flip": {
+    "n": 30,
+    "k": 23,
+    "rate": 0.7666666666666667,
+    "ci_exact": [
+     0.5771634770217805,
+     0.9006621350419802
+    ],
+    "ci_boot": [
+     0.6,
+     0.9
+    ]
+   },
+   "detector_box_changes": 197,
+   "mask_objects": 43,
+   "mask_iou_mean": 0.37684792909614867,
+   "mask_iou_p05": 0.0
+  }
+ }
+}
