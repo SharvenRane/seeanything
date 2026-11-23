@@ -14,6 +14,13 @@ live on 2026-11-22 (GitHub license API, Hugging Face model card metadata).
 | YOLOE seg (Ultralytics) | optional fast path | AGPL 3.0 | AGPL 3.0 (enterprise license for closed use) | https://github.com/ultralytics/ultralytics | never | stub only: user downloaded at their own choice |
 | MobileCLIP / MobileCLIP2 (text encoder YOLOE needs) | optional fast path | MIT code | Apple ML Research model terms, research only, no commercial products | https://github.com/apple/ml-mobileclip | never | stub only; the reason YOLOE is not the default |
 
+Runtime libraries (not models, listed because they ship inside the debug APK):
+
+| library | role | license | source | in the APK |
+|---|---|---|---|---|
+| LiteRT 2.4.0 (`com.google.ai.edge.litert:litert`, `litert-gpu`, `litert-npu-runtime-qualcomm`) | CompiledModel runtime, GPU accelerator, Qualcomm NPU dispatch and on device compiler plugin | Apache 2.0 | Google Maven | yes |
+| Qualcomm QAIRT runtime 2.52.0 (`com.qualcomm.qti:qnn-runtime`) | libQnnHtp, libQnnHtpPrepare, Hexagon V75 skel and stub, libQnnSystem | Qualcomm AI Hub Model License (proprietary, per the Maven POM) | Maven Central, pulled at build time, never committed | yes, unless built with `-Pqnn=false`; read the license before any public release |
+
 Rules this repo follows:
 
 * Never bundle non commercial or research only weights (EdgeSAM, MobileCLIP, anything under a
