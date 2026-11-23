@@ -348,3 +348,19 @@ Work to do before or during phase 2, in order of value: ship the rank 4 TinyViT 
 app bundle if its AI Hub profile confirms the CPU fallback is gone; move the box positional
 encoding out of the MobileSAM decoder and retry w8a8 or w8a16 there; export EdgeTAM for tracking
 between detector frames; then a README with the demo video, and only then a public repo.
+
+## Measured on the S24+ after the speed fixes (2026-11-23 evening, wireless debugging)
+
+| | First phone test (morning) | fp16 + MobileSAM, burst | edgetam, burst |
+|---|---|---|---|
+| detector owl_image p50 | 108 ms | 24.0 ms | 23.9 ms |
+| mask encoder p50 | 609 ms | 143.5 ms | 23.6 ms |
+| mask decoder per object | 25 ms | 4.4 ms | 5.2 ms |
+| images run with masks, fps | 3.7 | 12.6 | 14.9 |
+| camera run, fps | 6.6 | 14.8 | 14.8 |
+| 300 s soak, first and last minute fps | 6.6 / 6.6 (600 s) | 14.8 / 15.0 | 14.8 / 14.9 |
+| peak PSS | 626 MB | 623 MB | 593 to 615 MB |
+
+All graphs ran on the NPU with no fallback. The byte input (fp16i8) graphs do not compile on the phone (see above).
+Open items: the camera conversion (`prepare`, about 40 ms on its own thread) is now the frame rate ceiling; the camera faced a dark surface in every camera run, so camera masks are still unmeasured; thermal status reached 4 and 5 (severe and emergency) by the end of the edgetam soak while charging, without a drop in fps, so check `NPU_PERF=sustained` and an unplugged soak before launch.
+Note: a serial with a colon (ip:port) makes the results folder name invalid on Windows and the JSON pull fails silently; pull from /sdcard/Android/data/io.github.sharvenrane.seeanything/files/bench/ with MSYS_NO_PATHCONV=1, or use the mdns serial.
