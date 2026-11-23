@@ -27,6 +27,7 @@ class OverlayView(ctx: Context) : View(ctx) {
     private val label = Paint().apply { color = Color.WHITE; textSize = 34f; isAntiAlias = true; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
     private val hudPaint = Paint().apply { color = Color.WHITE; textSize = 30f; isAntiAlias = true; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
     private val dst = RectF()
+    private val hudBack = Paint().apply { color = 0x88000000.toInt(); style = Paint.Style.FILL }
 
     fun show(r: FrameResult, f: Bitmap?, hudLines: List<String>) {
         result = r
@@ -67,7 +68,8 @@ class OverlayView(ctx: Context) : View(ctx) {
                 c.drawText("$name ${"%.2f".format(d.score)}", ox + d.x0 * s + 6f, oy + d.y0 * s + 36f, label)
             }
         }
-        var y = 140f
+        if (hud.isNotEmpty()) c.drawRect(0f, 200f, width.toFloat(), 200f + 36f * hud.size + 14f, hudBack)
+        var y = 230f
         for (line in hud) {
             c.drawText(line, 24f, y, hudPaint)
             y += 36f

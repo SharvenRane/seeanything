@@ -77,6 +77,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // the app must own these folders, or files pushed over adb are not listable by it
+        for (d in listOf("models", "frames", "bench")) File(getExternalFilesDir(null), d).mkdirs()
+        if (args.getBoolean("prepare", false)) {
+            Log.i(TAG, "SEEANYTHING_PREPARED ${getExternalFilesDir(null)}")
+            finish()
+            return
+        }
         buildUi()
         val words = TextCache.parseWords(args.getString("words") ?: "cup")
         input.setText(words.joinToString(", "))

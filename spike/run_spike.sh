@@ -1,0 +1,118 @@
+#!/bin/bash
+# Phase 2 phone spike: install the debug APK, push models, run scripted benchmarks, pull JSON.
+#
+#   spike/run_spike.sh SERIAL MODEL_DIR [--plan quick|full] [--apk PATH] [--source camera|images]
+#                      [--frames DIR] [--allow-emulator] [--out DIR]
+#
+# Safety: a physical phone is only touched when SEEANYTHING_PHONE_GO=yes is set by the owner for
+# that run. SERIAL is always explicit. Emulators need --allow-emulator and give functional results
+# only (x86, no Snapdragon NPU or GPU), never performance numbers.
+#
+# Plans (each run: bench mode, masks on, words switch on a schedule, JSON pulled after):
+#   quick  60 s each: npu/w8a8, npu/fp16, gpu/fp16, cpu/int8dyn          (about 8 minutes with cool downs)
+#   full   quick + a 600 s soak on npu/w8a8 with a word switch every 30 s (about 20 minutes)
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
+ADB=${ADB:-adb}
+PKG=io.github.sharvenrane.seeanything
+HERE=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))  # pwd -W: Windows path for adb.exe under Git Bash
+SERIAL=${1:?serial required (adb devices -l)}
+MODELS=${2:?model dir required}
+shift 2
+PLAN=quick; APK="$HERE/../app/build/outputs/apk/debug/seeanything-debug.apk"; SOURCE=camera; FRAMES=""; ALLOW_EMU=0
+OUT="$HERE/results/$(date +%Y%m%d-%H%M%S)-$SERIAL"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --plan) PLAN=$2; shift 2 ;;
+    --apk) APK=$2; shift 2 ;;
+    --source) SOURCE=$2; shift 2 ;;
+    --frames) FRAMES=$2; shift 2 ;;
+    --allow-emulator) ALLOW_EMU=1; shift ;;
+    --out) OUT=$2; shift 2 ;;
+    *) echo "unknown option $1"; exit 2 ;;
+  esac
+done
+a() { "$ADB" -s "$SERIAL" "$@"; }
+
+[ "$(a get-state 2>/dev/null)" = "device" ] || { echo "device $SERIAL not available"; exit 1; }
+QEMU=$(a shell getprop ro.kernel.qemu | tr -d '\r')
+MODEL=$(a shell getprop ro.product.model | tr -d '\r')
+SOC=$(a shell getprop ro.soc.model | tr -d '\r')
+if [ "$QEMU" = "1" ] || [[ "$SERIAL" == emulator-* ]]; then
+  [ $ALLOW_EMU = 1 ] || { echo "$SERIAL is an emulator; pass --allow-emulator (functional results only)"; exit 1; }
+  KIND=emulator
+else
+  [ "${SEEANYTHING_PHONE_GO:-}" = "yes" ] || { echo "$SERIAL is a physical device ($MODEL, $SOC). Set SEEANYTHING_PHONE_GO=yes only with the owner's go."; exit 1; }
+  KIND=phone
+fi
+mkdir -p "$OUT"
+echo "device $SERIAL kind=$KIND model=$MODEL soc=$SOC plan=$PLAN source=$SOURCE" | tee "$OUT/device.txt"
+a shell getprop > "$OUT/getprop.txt"
+
+echo "== install"
+a install -r -t "$APK" | tail -1
+a shell pm grant $PKG android.permission.CAMERA || true
+
+case "$PLAN" in
+  quick) RUNS="npu:w8a8:60:10 npu:fp16:60:10 gpu:fp16:60:10 cpu:int8dyn:60:10" ;;
+  full) RUNS="npu:w8a8:60:10 npu:fp16:60:10 gpu:fp16:60:10 cpu:int8dyn:60:10 npu:w8a8:600:30" ;;
+  emu) RUNS="cpu:int8dyn:60:10" ;;
+  *) echo "plan must be quick, full or emu"; exit 2 ;;
+esac
+RECIPES=$(for r in $RUNS; do echo "$r" | cut -d: -f2; done | sort -u | tr '\n' ' ')
+echo "== push models ($RECIPES)"
+if [ -n "$FRAMES" ]; then
+  bash "$HERE/push_models.sh" "$SERIAL" "$MODELS" $RECIPES --frames "$FRAMES"
+else
+  bash "$HERE/push_models.sh" "$SERIAL" "$MODELS" $RECIPES
+fi
+
+# keep the screen on for the whole spike, restore afterwards
+OLD_TIMEOUT=$(a shell settings get system screen_off_timeout | tr -d '\r')
+a shell svc power stayon true
+a shell settings put system screen_off_timeout 1800000
+restore() { a shell svc power stayon false || true; a shell settings put system screen_off_timeout "${OLD_TIMEOUT:-60000}" || true; }
+trap restore EXIT
+a shell input keyevent KEYCODE_WAKEUP
+if a shell dumpsys window | grep -q -E "mDreamingLockscreen=true|mShowingLockscreen=true|Bouncer"; then
+  echo "the phone is locked: unlock it on the device, then press enter"; read -r _
+fi
+
+SWITCH="cup|banana|scissors|keys,phone|book|dog|potted plant|bottle,cup"
+n=0
+for r in $RUNS; do
+  IFS=: read -r BACK VAR DUR EVERY <<< "$r"
+  n=$((n + 1))
+  TAG="run${n}_${BACK}_${VAR}_${DUR}s"
+  echo "== $TAG"
+  a shell am force-stop $PKG
+  a logcat -c
+  a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
+  # one quoted string: words with spaces must survive adb's shell join
+  a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SOURCE \
+    --es words 'cup' --ez bench true --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es switch_words '$SWITCH' --es tag $TAG" >/dev/null
+  deadline=$(( $(date +%s) + DUR + 180 ))
+  mid=$(( $(date +%s) + DUR / 2 ))
+  shot=0
+  while :; do
+    if a logcat -d -s seeanything | grep -q "SEEANYTHING_BENCH_DONE"; then break; fi
+    if a logcat -d -s seeanything | grep -q "SEEANYTHING_ERROR"; then echo "app reported an error"; break; fi
+    if [ $shot = 0 ] && [ "$(date +%s)" -ge $mid ]; then
+      a exec-out screencap -p > "$OUT/${TAG}_screen.png" || true
+      a shell dumpsys meminfo $PKG > "$OUT/${TAG}_meminfo.txt" || true
+      shot=1
+    fi
+    [ "$(date +%s)" -lt $deadline ] || { echo "timed out waiting for $TAG"; break; }
+    sleep 5
+  done
+  a logcat -d > "$OUT/${TAG}_logcat.txt"
+  a shell dumpsys thermalservice > "$OUT/${TAG}_thermal.txt" || true
+  a shell dumpsys battery > "$OUT/${TAG}_battery_after.txt"
+  a pull "/sdcard/Android/data/$PKG/files/bench/$TAG.json" "$OUT/" >/dev/null 2>&1 || echo "no JSON for $TAG"
+  grep -E "FATAL EXCEPTION|SIGSEGV|SIGABRT" "$OUT/${TAG}_logcat.txt" | head -3 || true
+  a shell am force-stop $PKG
+  if [ "$KIND" = phone ]; then echo "cool down 90 s"; sleep 90; fi
+done
+echo "results in $OUT"
+ls -1 "$OUT"

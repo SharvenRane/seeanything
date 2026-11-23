@@ -1,0 +1,211 @@
+{
+ "tag": "emu_camera",
+ "device": {
+  "manufacturer": "Google",
+  "model": "sdk_gphone64_x86_64",
+  "soc": "ranchu",
+  "sdk": 36,
+  "abi": "x86_64",
+  "is_emulator": true,
+  "memory_class_mb": 192
+ },
+ "duration_s": 40.037,
+ "frames": 297,
+ "fps_mean": 7.418138222144517,
+ "fps_windows": [
+  {
+   "t_s": 10.112,
+   "fps": 2.9667721518987342,
+   "detections": 0
+  },
+  {
+   "t_s": 20.179,
+   "fps": 8.840766862024436,
+   "detections": 0
+  },
+  {
+   "t_s": 30.207,
+   "fps": 8.875149581172716,
+   "detections": 0
+  }
+ ],
+ "fps_first_minute": 6.894229531698628,
+ "fps_last_minute": 6.894229531698628,
+ "stages": {
+  "frame_total": {
+   "n": 297,
+   "mean_ms": 100.68328787878785,
+   "p50_ms": 95.0989,
+   "p90_ms": 123.09786000000005,
+   "p99_ms": 156.40252800000061,
+   "min_ms": 81.4315,
+   "max_ms": 495.5677
+  },
+  "owl_head": {
+   "n": 297,
+   "mean_ms": 1.0809932659932657,
+   "p50_ms": 0.8763,
+   "p90_ms": 1.4453800000000008,
+   "p99_ms": 4.607384000000006,
+   "min_ms": 0.4899,
+   "max_ms": 12.7749
+  },
+  "owl_image": {
+   "n": 297,
+   "mean_ms": 90.94812659932661,
+   "p50_ms": 86.0413,
+   "p90_ms": 106.26138,
+   "p99_ms": 151.38382800000042,
+   "min_ms": 74.391,
+   "max_ms": 422.8275
+  },
+  "owl_preprocess": {
+   "n": 297,
+   "mean_ms": 8.62249225589226,
+   "p50_ms": 6.6553,
+   "p90_ms": 13.819840000000001,
+   "p99_ms": 33.14236400000003,
+   "min_ms": 3.8193,
+   "max_ms": 59.9317
+  },
+  "text_encode": {
+   "n": 3,
+   "mean_ms": 4.4119,
+   "p50_ms": 2.3936,
+   "p90_ms": 7.3193600000000005,
+   "p99_ms": 8.427656,
+   "min_ms": 2.2913,
+   "max_ms": 8.5508
+  }
+ },
+ "word_switches": [
+  {
+   "t_s": 10.316,
+   "words": [
+    "chair"
+   ],
+   "text_encode_ms": 8.5508,
+   "switch_to_first_frame_ms": 194.16
+  },
+  {
+   "t_s": 20.179,
+   "words": [
+    "person"
+   ],
+   "text_encode_ms": 2.3936,
+   "switch_to_first_frame_ms": 106.8576
+  },
+  {
+   "t_s": 30.207,
+   "words": [
+    "cup"
+   ],
+   "text_encode_ms": 0,
+   "switch_to_first_frame_ms": 98.7347
+  }
+ ],
+ "memory": [
+  {
+   "t_s": 6.765,
+   "pss_mb": 561.412109375,
+   "native_heap_mb": 536.847616
+  },
+  {
+   "t_s": 11.793,
+   "pss_mb": 565.224609375,
+   "native_heap_mb": 539.87576
+  },
+  {
+   "t_s": 16.823,
+   "pss_mb": 571.5390625,
+   "native_heap_mb": 543.058832
+  },
+  {
+   "t_s": 21.844,
+   "pss_mb": 568.40625,
+   "native_heap_mb": 543.081504
+  },
+  {
+   "t_s": 26.871,
+   "pss_mb": 578.03515625,
+   "native_heap_mb": 549.413424
+  },
+  {
+   "t_s": 31.921,
+   "pss_mb": 603.42578125,
+   "native_heap_mb": 565.238512
+  },
+  {
+   "t_s": 37.006,
+   "pss_mb": 612.921875,
+   "native_heap_mb": 571.589344
+  },
+  {
+   "t_s": 40.014,
+   "pss_mb": 590.95703125,
+   "native_heap_mb": 555.77128
+  }
+ ],
+ "peak_pss_mb": 612.921875,
+ "thermal": [
+  {
+   "t_s": 6.765,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 11.793,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 16.823,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 21.844,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 26.871,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 31.921,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 37.006,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  },
+  {
+   "t_s": 40.014,
+   "status": 0,
+   "headroom_10s": 0.9033333659172058
+  }
+ ],
+ "errors": [],
+ "backend_requested": "CPU",
+ "variant": "int8dyn",
+ "source": "camera",
+ "active_backends": {
+  "owl_image": "CPU",
+  "owl_text": "CPU",
+  "sam_encoder": "CPU",
+  "sam_decoder": "CPU"
+ },
+ "load_ms": {
+  "owl_image": 58.5793,
+  "owl_text": 22.1708,
+  "sam_encoder": 6.382,
+  "sam_decoder": 4.4629
+ },
+ "fallback_notes": [],
+ "masks": true,
+ "max_masks": 4
+}

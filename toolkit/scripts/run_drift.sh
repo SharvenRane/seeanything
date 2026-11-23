@@ -14,11 +14,11 @@ if [ ! -f /work/drift/ref_$N.pkl ]; then
 fi
 # slow static INT8 shards first so they start early; then the rest interleaved by shard
 JOBS=""
-for s in $(seq 0 $((SH-1))); do JOBS="$JOBS w8a16:$s"; done
-for s in $(seq 0 $((SH-1))); do for t in fp32 fp16 int8dyn w8a8; do JOBS="$JOBS $t:$s"; done; done
+for s in $(seq 0 $((SH-1))); do JOBS="$JOBS ${SLOW_TARGET:-w8a16}:$s"; done
+for s in $(seq 0 $((SH-1))); do for t in ${EXTRA_TARGETS:-fp32 fp16 int8dyn w8a8}; do JOBS="$JOBS $t:$s"; done; done
 echo $JOBS | tr ' ' '\n' | xargs -P $SH -I{} sh -c '
   t=${1%%:*}; s=${1##*:}
   [ -f /work/drift/${t}_${s}of'$SH'.pkl ] && exit 0
   OMP_NUM_THREADS=1 python -m seeanything_export.drift worker --n '$N' --target $t --shard $s/'$SH' > /work/drift/log_${t}_${s}.txt 2>&1 || echo "FAILED $t $s"
 ' _ {}
-python -m seeanything_export.drift merge --n $N --out /out/drift
+python -m seeanything_export.drift merge --n $N --out ${OUT:-/out/drift} --targets ${MERGE_TARGETS:-fp32,fp16,int8dyn,w8a16,w8a8}

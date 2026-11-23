@@ -43,12 +43,15 @@ from .diff.stats import rate_summary
 from .owl_post import DEPLOY_THRESHOLD, owl_decode, owl_probs
 
 THRESHOLDS = {"mask_iou_go": 0.90, "mask_iou_borderline": 0.80, "ap_drop_go": 2.0, "ap_drop_borderline": 5.0}
-TARGETS = {  # name -> (owl image, owl text, mask model) variants
-    "fp32": ("fp32", "fp32", "fp32"),
-    "fp16": ("fp16", "fp16", "fp16"),
-    "int8dyn": ("int8dyn", "int8dyn", "int8dyn"),
-    "w8a16": ("w8a16", "fp16", "w8a16"),
-    "w8a8": ("w8a8", "fp16", "w8a8"),
+TARGETS = {  # name -> (owl image, owl text, sam encoder, sam decoder) variants
+    "fp32": ("fp32", "fp32", "fp32", "fp32"),
+    "fp16": ("fp16", "fp16", "fp16", "fp16"),
+    "int8dyn": ("int8dyn", "int8dyn", "int8dyn", "int8dyn"),
+    # the recipes the app ships for the NPU (see app ModelStore.RECIPES)
+    "w8a16": ("w8a16", "fp16", "w8a16", "fp16"),
+    "w8a8": ("w8a8", "fp16", "fp16", "fp16"),  # the mix that runs fully on the S24 NPU today
+    # documented failure: the MobileSAM decoder under static w8a16
+    "w8a16_alldec": ("w8a16", "fp16", "w8a16", "w8a16"),
 }
 
 
@@ -156,7 +159,7 @@ def cmd_ref(a) -> None:
         t = time.perf_counter()
         ref_m, ref_e = sam_masks(enc, dec, xs, s, boxes, h, w)
         R["sec"]["sam_torch"] = R["sec"].get("sam_torch", 0.0) + time.perf_counter() - t
-        noise_m, _ = sam_masks(noise_enc, dec, xs, s, boxes, h, w)
+        noise_m = sam_masks(noise_enc, dec, xs, s, boxes, h, w)[0] if n < a.mask_noise_n else []
         dep = deployed(R["dets"]["torch"][i], a.max_objects)
         pm, _ = sam_masks(enc, dec, xs, s, dep.boxes, h, w, emb=ref_e)
         R["img"][i] = {
@@ -179,14 +182,14 @@ def cmd_worker(a) -> None:
     work = Path(a.work) / "drift"
     R = pickle.loads((work / f"ref_{a.n}.pkl").read_bytes())
     coco = Coco(a.ann, a.images)
-    iv, tv, mv = TARGETS[a.target]
+    iv, tv, ev, dv = TARGETS[a.target]
     models = Path(a.models)
     k, of = (int(x) for x in a.shard.split("/"))
     ids = R["ids"][k::of]
     img_r = TfliteRunner(models / f"owl_image_{iv}.tflite", a.threads)
     te = text_embeds(TfliteRunner(models / f"owl_text_{tv}.tflite", a.threads), R["prompts"])
-    enc = TfliteRunner(models / f"sam_encoder_{mv}.tflite", a.threads)
-    dec = TfliteRunner(models / f"sam_decoder_{mv}.tflite", a.threads)
+    enc = TfliteRunner(models / f"sam_encoder_{ev}.tflite", a.threads)
+    dec = TfliteRunner(models / f"sam_decoder_{dv}.tflite", a.threads)
     out = {"dets": {}, "iso": {}, "gt": {}, "pipe": {}, "sec": {"owl": 0.0, "sam": 0.0},
            "text_cos": float(np.mean(np.sum(te * R["te"], 1)))}
     t0 = time.time()
@@ -336,7 +339,7 @@ def pct(x: float) -> str:
 
 def markdown(r: dict, targets: list) -> str:
     L = [f"# Drift report ({r['n_images']} COCO val2017 images)", "",
-         "Targets are (image tower, text tower, mask model) precisions: "
+         "Targets are (image tower, text tower, mask encoder, mask decoder) precisions: "
          + "; ".join(f"{t} = {'/'.join(v)}" for t, v in r["targets"].items()) + ".", "",
          f"Deployed answer = boxes scoring {r['deploy_threshold']} or more. Noise floor (reference against itself): "
          + ", ".join(f"{k} {pct(v['rate'])}" for k, v in r["noise"]["runs"].items())
@@ -398,6 +401,7 @@ def main(argv=None) -> None:
         p.add_argument("--target", default="fp32")
         p.add_argument("--shard", default="0/1")
         p.add_argument("--targets", default=",".join(TARGETS))
+        p.add_argument("--mask-noise-n", type=int, default=250, help="images that get the 4 thread mask noise run")
     a = ap.parse_args(argv)
     {"ref": cmd_ref, "worker": cmd_worker, "merge": cmd_merge}[a.cmd](a)
 

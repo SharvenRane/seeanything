@@ -17,11 +17,26 @@ import java.io.File
 class ModelStore(val dir: File) {
     fun file(graph: String, variant: String) = File(dir, "${graph}_$variant.tflite")
 
-    fun missing(variant: String): List<String> =
-        GRAPHS.map { file(it, variant) }.filter { !it.exists() }.map { it.name }
+    /** Graph -> file variant for a recipe name (see RECIPES). */
+    fun recipe(name: String): Map<String, String> = RECIPES[name] ?: GRAPHS.associateWith { name }
+
+    fun missing(recipe: String): List<String> =
+        recipe(recipe).map { (g, v) -> file(g, v) }.filter { !it.exists() }.map { it.name }
 
     companion object {
         val GRAPHS = listOf("owl_image", "owl_text", "sam_encoder", "sam_decoder")
+
+        /**
+         * Mixed precision recipes found by the drift report (docs/STATUS.md): the text tower runs once per
+         * word, so it stays FP16; the MobileSAM decoder breaks under static INT8 and stays FP16; the w8a8
+         * MobileSAM encoder fails (a DIV whose quantized divisor is zero) and the w8a16 one fails in the QNN
+         * delegate, so the w8a8 recipe (OWL-ViT image tower w8a8, the rest FP16) is the one that runs fully on
+         * the Snapdragon 8 Gen 3 NPU.
+         */
+        val RECIPES = mapOf(
+            "w8a16" to mapOf("owl_image" to "w8a16", "owl_text" to "fp16", "sam_encoder" to "w8a16", "sam_decoder" to "fp16"),
+            "w8a8" to mapOf("owl_image" to "w8a8", "owl_text" to "fp16", "sam_encoder" to "fp16", "sam_decoder" to "fp16"),
+        )
         fun defaultVariant(b: Backend) = when (b) {
             Backend.NPU -> "w8a16" // what Qualcomm profiles OWL-ViT with on HTP
             Backend.GPU -> "fp16"
@@ -66,10 +81,11 @@ class Pipeline(
 ) : Detector, AutoCloseable {
     override val description get() = "OWL-ViT B/32 + MobileSAM, $variant, requested $backend"
 
-    val owlImage = LiteRtModel.load(ctx, store.file("owl_image", variant).path, backend)
-    val owlText = LiteRtModel.load(ctx, store.file("owl_text", variant).path, backend)
-    val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", variant).path, backend)
-    val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", variant).path, backend)
+    private val files = store.recipe(variant)
+    val owlImage = LiteRtModel.load(ctx, store.file("owl_image", files.getValue("owl_image")).path, backend)
+    val owlText = LiteRtModel.load(ctx, store.file("owl_text", files.getValue("owl_text")).path, backend)
+    val samEncoder = LiteRtModel.load(ctx, store.file("sam_encoder", files.getValue("sam_encoder")).path, backend)
+    val samDecoder = LiteRtModel.load(ctx, store.file("sam_decoder", files.getValue("sam_decoder")).path, backend)
 
     private val cache = TextCache()
     @Volatile private var words: List<String> = emptyList()
