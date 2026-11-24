@@ -20,7 +20,7 @@ in every camera run, `owl_image` p50 108 ms, `sam_encoder` 609 ms, `sam_decoder_
 `docs/research/speed-and-quality-2026-11-23.md`. Five changes landed, in this order:
 
 1. **NPU performance mode.** Every NPU graph now gets `CompiledModel.QualcommOptions` (LiteRT 2.4.0
-   Kotlin API, checked in the AAR's classes): HTP `BURST` by default, `sustained`, `high` or `default`
+   Kotlin API, checked in the AAR's classes): HTP `SUSTAINED` by default since the thermal soaks (burst was the first default), `burst`, `high` or `default`
    through the `npu_perf` intent extra (and `NPU_PERF` in the spike script), QNN log level error. This
    should remove the `Null Qualcomm options` line from logcat. The bench JSON records `npu_perf`.
 2. **Cheap input path.** Int8 image inputs are packed through a 256 entry lookup table (no floats, no
@@ -100,29 +100,55 @@ The first launch of each new recipe compiles its graphs on the phone again (new 
 warm up step covers that. Whether the log level option changes LiteRT's compile cache key was not
 checked, so the old `fp16` recipe may recompile once as well.
 
-**Thermal policy (added 2026-11-23 after the first retest).** With burst on every graph, the 300 s soak
-held about 15 fps but took the S24+ battery to 56 C while charging, Android flagged battery health
-"overheat" and stopped charging, thermal status reached 4 to 5, and on a later 90 s run One UI killed 6
-apps for overheating. Not shippable, so the app now has `thermal_policy=adaptive` (default; `off` keeps
-the requested mode and cadence and only records readings):
+**Thermal policy (2026-11-23, second version).** With burst on every graph, the 300 s soak held about
+15 fps but took the S24+ battery to 56 C while charging, Android flagged battery health "overheat" and
+stopped charging, thermal status reached 4 to 5, and on a later 90 s run One UI killed 6 apps for
+overheating.
 
-| mode | enters when (any of) | NPU and cadence | leaves for the level below when (all of, for 30 s) |
+The first policy (burst, then sustained, then detector on every 2nd camera frame) failed its unplugged
+600 s soak (`spike/results/20261123-181840-10.0.0.129_36651`): 4 s burst, 60 s sustained, 535 s
+throttled, yet the battery rose from 35.9 to 51.7 C and the status reached 4 and stayed. Why:
+
+* Skipping every 2nd camera frame did not reduce work: the camera delivers about 30 frames a second and
+  the pipeline only takes about 15, so 7,902 camera frames were skipped while inference still ran at
+  14.9 fps.
+* The switch to sustained fired at 4.9 s on an instant headroom of 0.75 with the battery at 35.9 C. NPU
+  load alone does that.
+* The switch reloaded the NPU graphs and LiteRT **compiled them again** (owl_image 9.1 s, EdgeTAM encoder
+  9.6 s, 23.4 s in all): the HTP mode is part of the compile cache key. Native heap went from 28 MB to
+  758 MB and stayed there, so peak PSS went from about 593 MB to 1,126 MB.
+
+The second version, in the app now:
+
+* **The HTP mode is fixed for the session**, sustained by default (`npu_perf`, and `NPU_PERF` in the spike
+  script, which the warm up uses too, so the sustained graphs are compiled and cached before any timing).
+  No reloads at all, so no compile on the frame path and no doubled graphs in memory.
+* **Levels limit work** (`core/ThermalPolicy.kt`):
+
+| level | enters when (any of) | work | leaves for the level below when (all of, for 30 s) |
 |---|---|---|---|
-| burst | start | `npu_perf` as requested (burst by default) | |
-| sustained | status 2 (moderate) or more, headroom 0.75 or more, battery 42 C or more | HTP `SUSTAINED_HIGH_PERFORMANCE` | status 1 or less, headroom under 0.60, battery under 39 C |
-| throttled | status 3 (severe) or more, headroom 0.95 or more, battery 45 C or more | sustained, detector on every 2nd frame, mask encoder at twice the interval | status 2 or less, headroom under 0.85, battery under 42 C |
+| normal | start | every frame the pipeline takes, masks every `mask_every` frames | |
+| throttled | status 2 (moderate) or more, battery 42 C or more, headroom 30 s average 0.95 or more | at most 10 inferred frames a second, mask encoder half as often | status 1 or less, battery under 40 C, headroom average under 0.85 |
+| cool | status 3 (severe) or more, battery 45 C or more | at most 7 inferred frames a second, masks only after a word change or every 2 s, camera analysis at 640 x 480 | status 2 or less, battery under 43 C |
+| paused | status 5 (emergency) or more, battery 50 C or more | no inference, an on screen "Paused to cool down" note | status 3 or less, battery under 47 C |
 
-Readings: `PowerManager.getCurrentThermalStatus`, `getThermalHeadroom(10)` and the battery temperature
-from the sticky `ACTION_BATTERY_CHANGED` broadcast, every 2 s and at once when the thermal status
-listener fires. Going up is immediate and may skip a level; going down is one level at a time after 30 s
-of cool readings, so it does not flap. LiteRT 2.4.0 takes Qualcomm options only when a CompiledModel is
-created, so a switch reloads the NPU graphs from LiteRT's on device cache (about 0.8 s for all four on
-the S24+ after warm up, from the 13:05 logcat); the reload time is in each event. The bench JSON gets
-`thermal_policy`, `thermal_events` (time, from, to, reason, status, headroom, battery C, HTP mode, reload
-ms, mask interval), `thermal_mode_seconds`, `frames_skipped_thermal`, `npu_perf_final`, and every thermal
-sample now carries `battery_c`. The thresholds are first guesses; the soak run tunes them.
-**Expected (not measured):** burst for the first one to three minutes, then sustained; on the phone
-unplugged, battery under 45 C over 600 s and fps in the last minute 10 to 15.
+* **Frames that will not be inferred are not converted.** The camera thread checks the cap and the pause
+  before copying, rotating, scaling or packing a frame (about 33 ms of CPU each), and it also skips the
+  conversion while a converted frame is still waiting for the inference thread, instead of converting it
+  and throwing it away.
+* **Honest frame numbers in the bench JSON**: `camera_frames`, `converted_frames`, `skipped_busy`,
+  `skipped_thermal_cap`, `skipped_thermal_paused`, `camera_fps_mean`, `inferred_fps_mean` and
+  `displayed_fps_mean` (the overlay is redrawn once per inferred frame, so the two are equal). Each 10 s
+  window has `inferred_fps`, `camera_fps` and `thermal_mode`; the old `fps` field is the inferred rate.
+* Each `thermal_events` entry has time, from, to, reason, status, instant headroom, the 30 s headroom
+  average, battery C, the limits applied and **PSS in MB at the switch**. `thermal_mode_seconds` holds the
+  time per level. While paused, a 2 s timer keeps the readings and the bench clock going.
+
+**Expected (not measured):** sustained from the start costs a little speed against burst (the camera runs
+earlier today measured about 15 fps in burst; sustained is unmeasured). Unplugged, the policy should move
+to throttled or cool within a few minutes and keep the battery under about 47 C over 600 s, with
+inferred fps of 7 to 10 in the last minute and peak PSS back near 600 MB. The thresholds are first
+guesses and the next soak tunes them.
 
 Thermal soak (phone UNPLUGGED, wireless debugging, real objects in view):
 

@@ -19,6 +19,9 @@ class OverlayView(ctx: Context) : View(ctx) {
     @Volatile var frame: Bitmap? = null
     @Volatile var fillCenter = true
     @Volatile var hud: List<String> = emptyList()
+    /** Shown big in the middle while inference is paused (thermal policy); null hides it. */
+    @Volatile var note: String? = null
+    private val notePaint = Paint().apply { color = Color.WHITE; textSize = 44f; isAntiAlias = true; textAlign = Paint.Align.CENTER; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
 
     private val palette = intArrayOf(0xFF00E5FF.toInt(), 0xFFFFD600.toInt(), 0xFFFF4081.toInt(), 0xFF76FF03.toInt(),
         0xFFFF9100.toInt(), 0xFFB388FF.toInt())
@@ -73,6 +76,10 @@ class OverlayView(ctx: Context) : View(ctx) {
         for (line in hud) {
             c.drawText(line, 24f, y, hudPaint)
             y += 36f
+        }
+        note?.let {
+            c.drawRect(0f, height / 2f - 60f, width.toFloat(), height / 2f + 30f, hudBack)
+            c.drawText(it, width / 2f, height / 2f, notePaint)
         }
     }
 }

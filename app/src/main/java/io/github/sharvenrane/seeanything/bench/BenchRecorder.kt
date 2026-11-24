@@ -39,6 +39,10 @@ class BenchRecorder(private val ctx: Context, val cfg: BenchConfig, private val 
     var frames = 0
         private set
     val errors = JSONArray()
+    /** Camera frames delivered so far (all of them, converted or not) and the thermal mode, for the windows. */
+    var cameraFrames: (() -> Int)? = null
+    var modeName: (() -> String)? = null
+    private var winCamera0 = 0
 
     fun elapsedS(): Double = (System.currentTimeMillis() - t0) / 1000.0
 
@@ -47,8 +51,14 @@ class BenchRecorder(private val ctx: Context, val cfg: BenchConfig, private val 
         winFrames++
         val now = System.currentTimeMillis()
         if (now - winStart >= 10_000) {
+            val cam = cameraFrames?.invoke() ?: 0
+            // fps = inferred frames (the overlay is redrawn once per inferred frame), camera_fps = frames CameraX delivered
             windows.put(JSONObject().put("t_s", (now - t0) / 1000.0).put("fps", winFrames * 1000.0 / (now - winStart))
+                .put("inferred_fps", winFrames * 1000.0 / (now - winStart))
+                .put("camera_fps", (cam - winCamera0) * 1000.0 / (now - winStart))
+                .put("thermal_mode", modeName?.invoke() ?: "off")
                 .put("detections", r.detections.size))
+            winCamera0 = cam
             winStart = now
             winFrames = 0
         }

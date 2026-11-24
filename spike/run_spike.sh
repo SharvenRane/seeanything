@@ -20,7 +20,7 @@
 #   soak   edgetam, thermal_policy adaptive, one 600 s camera run with masks every 3rd frame; run it
 #          with the phone UNPLUGGED (charging heat skews the thermal result)
 #
-# NPU_PERF (burst, sustained, high, default; default burst) sets the HTP performance mode of every run,
+# NPU_PERF (sustained, burst, high, default; default sustained) sets the HTP performance mode of every run,
 # THERMAL_POLICY (adaptive, off; default adaptive) the app's thermal policy. Every run also logs
 # dumpsys battery (temperature, power source) every 30 s into <tag>_battery_temps.txt.
 set -euo pipefail
@@ -110,7 +110,7 @@ for VAR in $(for r in $RUNS; do case "$r" in npu:*) echo "$r" | cut -d: -f2 ;; e
   echo "== warm up npu/$VAR (on device compilation, up to 15 minutes)"
   a shell am force-stop $PKG
   a logcat -c
-  a shell "am start -W -n $PKG/.MainActivity --es backend npu --es variant $VAR --es words 'cup' --es npu_perf ${NPU_PERF:-burst} --ez selftest true" >/dev/null
+  a shell "am start -W -n $PKG/.MainActivity --es backend npu --es variant $VAR --es words 'cup' --es npu_perf ${NPU_PERF:-sustained} --ez selftest true" >/dev/null
   t0=$(date +%s)
   until a logcat -d -s seeanything | grep -q -E "SELFTEST_DONE|SEEANYTHING_ERROR"; do
     [ $(( $(date +%s) - t0 )) -lt 900 ] || { echo "warm up timed out"; break; }
@@ -141,7 +141,7 @@ for r in $RUNS; do
   a shell dumpsys battery > "$OUT/${TAG}_battery_before.txt"
   # one quoted string: words with spaces must survive adb's shell join
   a shell "am start -W -n $PKG/.MainActivity --es backend $BACK --es variant $VAR --es source $SRC \
-    --es words '${SW%%|*}' --es npu_perf ${NPU_PERF:-burst} --es thermal_policy ${THERMAL_POLICY:-adaptive} --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
+    --es words '${SW%%|*}' --es npu_perf ${NPU_PERF:-sustained} --es thermal_policy ${THERMAL_POLICY:-adaptive} --ez bench true --ei mask_every $ME --ei duration_s $DUR --ei switch_every_s $EVERY \
     --es switch_words '$SW' --es tag $TAG" >/dev/null
   deadline=$(( $(date +%s) + DUR + 180 ))
   next_batt=0

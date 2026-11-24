@@ -29,7 +29,10 @@ enum class NpuPerf(val mode: CompiledModel.QualcommOptions.HtpPerformanceMode) {
             "sustained", "sustained_high_performance" -> SUSTAINED
             "high", "high_performance" -> HIGH
             "default" -> DEFAULT
-            else -> BURST
+            "burst" -> BURST
+            // sustained by default: burst heated the S24+ battery to 56 C in a 300 s soak (2026-11-23), and the mode
+            // cannot change inside a session without compiling every graph again
+            else -> SUSTAINED
         }
     }
 }
@@ -185,7 +188,7 @@ class LiteRtModel private constructor(
             return Pair(list("inputs"), list("outputs"))
         }
 
-        fun load(ctx: Context, path: String, requested: Backend, cpuThreads: Int = 4, npuPerf: NpuPerf = NpuPerf.BURST): LiteRtModel {
+        fun load(ctx: Context, path: String, requested: Backend, cpuThreads: Int = 4, npuPerf: NpuPerf = NpuPerf.SUSTAINED): LiteRtModel {
             val (inSpec, outSpec) = ioSpec(path)
             val notes = ArrayList<String>()
             for (b in chain(requested)) {

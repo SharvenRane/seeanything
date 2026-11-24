@@ -52,8 +52,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Intent extras (all optional):
  *   backend      npu | gpu | cpu                 (default npu, falls back npu -> gpu -> cpu)
- *   npu_perf     burst | sustained | high | default   (HTP power mode, default burst)
- *   thermal_policy adaptive | off                  (default adaptive: burst, then sustained, then throttled)
+ *   npu_perf     sustained | burst | high | default   (HTP power mode, default sustained)
+ *   thermal_policy adaptive | off                  (default adaptive: normal, throttled, cool, paused)
  *   variant      edgetam | fp16i8 | fp32 | fp16 | int8dyn | w8a16 | w8a8   (default by backend, see ModelStore)
  *   words        comma separated words            (default "cup")
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
@@ -93,6 +93,10 @@ class MainActivity : AppCompatActivity() {
     private val npuPerf by lazy { NpuPerf.parse(args.getString("npu_perf")) }
     private val thermalAdaptive by lazy { (args.getString("thermal_policy") ?: "adaptive").lowercase() != "off" }
     private var thermal: ThermalGovernor? = null
+    // cool mode asks for a smaller analysis stream (less camera and conversion work); main thread only
+    private var cameraLowRes = false
+    private var slotsMade = false
+    private val mainHandler by lazy { android.os.Handler(mainLooper) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -171,14 +175,21 @@ class MainActivity : AppCompatActivity() {
             val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true),
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
-            thermal = ThermalGovernor(this, thermalAdaptive, npuPerf, p.maskEvery).also { it.start() }
+            thermal = ThermalGovernor(this, thermalAdaptive, p.maskEvery,
+                onCameraLowRes = { low -> if (source == "camera") runOnUiThread { cameraLowRes = low; startCamera() } },
+                onPausedNote = { note -> overlay.note = note; overlay.postInvalidate() },
+            ).also { it.start() }
+            startPausedTicker(p)
             val textMs = p.setWords(words)
             Log.i(TAG, "pipeline ready: ${p.description}, active ${p.activeBackends()}, load ms ${p.loadMs()}, first words $textMs ms")
             if (args.getBoolean("bench", false)) {
                 val sw = (args.getString("switch_words") ?: "cup|banana|scissors|keys,phone|book|dog")
                     .split('|').map { it.trim() }.filter { it.isNotEmpty() }
                 bench = BenchRecorder(this, BenchConfig(true, args.getInt("duration_s", 60), args.getInt("switch_every_s", 15),
-                    sw, args.getInt("warmup_s", 5), args.getString("tag") ?: "bench_${backend.name.lowercase()}_$variant"), p.stats)
+                    sw, args.getInt("warmup_s", 5), args.getString("tag") ?: "bench_${backend.name.lowercase()}_$variant"), p.stats).also { br ->
+                    br.cameraFrames = { thermal?.cameraFrames?.get() ?: 0 }
+                    br.modeName = { thermal?.mode?.name?.lowercase() ?: "off" }
+                }
             }
             if (args.getBoolean("selftest", false)) {
                 selfTest(p, words)
@@ -204,14 +215,19 @@ class MainActivity : AppCompatActivity() {
         val bitmaps = files.map { BitmapFactory.decodeFile(it.path) }
         var i = 0
         while (running) {
-            if (thermal?.skipFrame() == true) {
-                // throttled: idle for one frame time instead of running every frame
-                Thread.sleep((p.stats.last("frame_total") ?: 50.0).toLong())
+            val g = thermal
+            val wait = g?.waitMs() ?: 0L
+            if (wait > 0) {
+                // capped or paused by the thermal policy: idle instead of running the next frame
+                Thread.sleep(wait)
+                if (g?.paused == true) g.tick(p)
             } else {
+                g?.cameraFrames?.incrementAndGet()
+                g?.converted?.incrementAndGet()
                 val bmp = bitmaps[i % bitmaps.size]
                 handleFrame(p, bmp) { p.process(bmp, 0) }
+                i++
             }
-            i++
             if (bench?.let { checkBench(it, p) } == true) break
         }
     }
@@ -251,6 +267,26 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * While the thermal policy has paused inference no frames reach the inference thread, so this timer keeps
+     * the readings (and the bench clock) going until the phone cools.
+     */
+    private fun startPausedTicker(p: Pipeline) {
+        val tick = object : Runnable {
+            override fun run() {
+                if (!running) return
+                if (source == "camera" && thermal?.paused == true) {
+                    infer.execute {
+                        thermal?.tick(p)
+                        bench?.let { checkBench(it, p) }
+                    }
+                }
+                mainHandler.postDelayed(this, 2000)
+            }
+        }
+        mainHandler.postDelayed(tick, 2000)
+    }
+
     /** Returns true when the benchmark is finished. */
     private fun checkBench(b: BenchRecorder, p: Pipeline): Boolean {
         val t = b.elapsedS()
@@ -267,7 +303,8 @@ class MainActivity : AppCompatActivity() {
             .put("active_backends", JSONObject(p.activeBackends())).put("load_ms", JSONObject(p.loadMs()))
             .put("fallback_notes", JSONArray(listOf(p.owlImage, p.owlText, p.samEncoder, p.samDecoder).flatMap { m -> m.fallbackLog.map { "${m.name}: $it" } }))
             .put("input_paths", JSONObject(p.inputPaths())).put("decoder_batch", p.decoderBatch).put("mask_model", if (p.edgetam) "edgetam" else "mobilesam")
-            .also { j -> thermal?.toJson(p)?.let { tj -> for (k in tj.keys()) j.put(k, tj.get(k)) } }
+            .also { j -> thermal?.toJson(b.elapsedS(), b.frames)?.let { tj -> for (k in tj.keys()) j.put(k, tj.get(k)) } }
+            .put("npu_perf_note", "fixed for the session; the thermal policy changes the work rate, not the HTP mode")
             .put("frames_dropped", framesDropped.get()).put("pipeline", if (source == "camera") "two_thread" else "one_thread")
             .put("masks", p.masksOn).put("max_masks", p.maxMasks).put("mask_every", p.maskEvery)
         val f = b.write(extra)
@@ -307,14 +344,14 @@ class MainActivity : AppCompatActivity() {
             val provider = fut.get()
             val pv = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
             val sel = ResolutionSelector.Builder().setResolutionStrategy(
-                ResolutionStrategy(Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()
+                ResolutionStrategy(if (cameraLowRes) Size(640, 480) else Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()
             val analysis = ImageAnalysis.Builder()
                 .setResolutionSelector(sel)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
             val p = pipeline ?: return@addListener
-            if (freeSlots.isEmpty() && pendingSlot.get() == null) repeat(3) { freeSlots.offer(p.newPrepared()) }
+            if (!slotsMade) { repeat(3) { freeSlots.offer(p.newPrepared()) }; slotsMade = true }
             analysis.setAnalyzer(camera) { img -> analyze(p, img) }
             provider.unbindAll()
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
@@ -343,7 +380,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun pack(p: Pipeline, img: ImageProxy): Prepared? {
         if (!running) return null
-        if (thermal?.skipFrame() == true) return null
+        val g = thermal
+        g?.cameraFrames?.incrementAndGet()
+        // convert only frames that will be inferred: not while one is still waiting, not over the thermal cap
+        if (pendingSlot.get() != null) {
+            g?.skippedBusy?.incrementAndGet()
+            return null
+        }
+        if (g != null && !g.admit()) return null
         val slot = freeSlots.poll()
         if (slot == null) {
             framesDropped.incrementAndGet()
