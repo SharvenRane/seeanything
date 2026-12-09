@@ -127,5 +127,12 @@ class ClipTokenizer(
             val vocab = MiniJson.parseStringIntMap(vocabJson)
             return ClipTokenizer(vocab, mergesTxt.split('\n').map { it.trimEnd('\r') }, padId = padId, maxLen = maxLen)
         }
+
+        /** Reads the gzipped vocab.json.gzip and merges.txt.gzip assets (about 0.5 MB instead of 1.6 MB). Not named .gz on purpose: aapt unpacks .gz assets and drops the suffix. */
+        fun fromGzip(vocabGz: java.io.InputStream, mergesGz: java.io.InputStream): ClipTokenizer =
+            fromText(gunzip(vocabGz), gunzip(mergesGz))
+
+        private fun gunzip(s: java.io.InputStream): String =
+            java.util.zip.GZIPInputStream(s).bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 }

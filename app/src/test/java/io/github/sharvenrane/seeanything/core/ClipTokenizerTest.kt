@@ -8,7 +8,9 @@ class ClipTokenizerTest {
     private fun res(path: String): String =
         requireNotNull(javaClass.getResourceAsStream(path)) { "missing test resource $path" }.bufferedReader(Charsets.UTF_8).readText()
 
-    private val tok by lazy { ClipTokenizer.fromText(res("/tokenizer/vocab.json"), res("/tokenizer/merges.txt")) }
+    private fun stream(path: String) = requireNotNull(javaClass.getResourceAsStream(path)) { "missing test resource $path" }
+
+    private val tok by lazy { ClipTokenizer.fromGzip(stream("/tokenizer/vocab.json.gzip"), stream("/tokenizer/merges.txt.gzip")) }
 
     @Test
     fun matchesHuggingFaceIdsForEveryGoldenText() {
