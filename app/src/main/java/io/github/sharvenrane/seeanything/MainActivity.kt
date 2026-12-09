@@ -165,13 +165,12 @@ class MainActivity : AppCompatActivity() {
         val store = ModelStore.of(this)
         val missing = store.missing(variant)
         if (missing.isNotEmpty()) {
-            fail("missing model files in ${store.dir}: $missing (push them with spike/push_models.sh)")
+            fail("missing model files in ${store.dir}: $missing (get them with scripts/get_models.sh, then push them with spike/push_models.sh)")
             return
         }
         try {
             val dir = "tokenizer"
-            val tok = ClipTokenizer.fromText(assets.open("$dir/vocab.json").bufferedReader().readText(),
-                assets.open("$dir/merges.txt").bufferedReader().readText())
+            val tok = ClipTokenizer.fromGzip(assets.open("$dir/vocab.json.gzip"), assets.open("$dir/merges.txt.gzip"))
             val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true),
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p

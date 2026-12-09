@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "8.13.2"
     id("org.jetbrains.kotlin.android") version "2.4.21"
@@ -12,7 +14,7 @@ android {
         minSdk = 31 // LiteRT NPU needs API 31 or later
         targetSdk = 36
         versionCode = 1
-        versionName = "0.0.1"
+        versionName = "0.1.0"
         ndk {
             // arm64 for phones (the only ABI the NPU runtime ships), x86_64 for the headless emulator
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -20,9 +22,30 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing: put keystore.properties next to this file (never committed) with
+    // storeFile, storePassword, keyAlias, keyPassword. Without it, assembleRelease builds an
+    // unsigned APK that has to be signed with apksigner before install.
+    val keystoreProps = rootProject.file("keystore.properties")
+    signingConfigs {
+        if (keystoreProps.exists()) {
+            val p = Properties().apply { keystoreProps.inputStream().use { load(it) } }
+            create("release") {
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+        }
+        release {
+            // LiteRT and the Qualcomm dispatch load classes by name; shrinking is off until tested on a phone
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {

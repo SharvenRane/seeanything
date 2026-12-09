@@ -20,3 +20,10 @@ captures/
 .kotlin/
 spike/results/
 spike/bundle/
+# release signing (never commit)
+keystore.properties
+*.jks
+*.keystore
+# launch preview assets, reviewed before any push
+_launch_preview/
+models/
