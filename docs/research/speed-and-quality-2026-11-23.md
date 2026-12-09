@@ -3,7 +3,7 @@
 Read only research. Nothing in the repo was changed apart from this file, nothing was built, and the
 phone was not touched. Inputs: `docs/STATUS.md`, `MODELS.md`, the app code under `app/`, the export
 toolkit under `toolkit/`, and the phone results in
-`spike/results/20261123-130228-adb-R5CX22EK2HE-cOz25Z._adb-tls-connect._tcp/` (runs 1 to 6, their
+`spike/results/20261123-130228-<serial>/` (runs 1 to 6, their
 logcat, warmup logs and screenshots). External numbers were checked live on 2026-11-23; every number
 below either has a source link or is marked **(assumption)**.
 

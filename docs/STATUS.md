@@ -1,4 +1,8 @@
-# seeanything: status after phase 1 (2026-11-22)
+# seeanything: development log
+
+This is the running engineering log from the build (phase 1 on 2026-11-22, phone tests on 2026-11-23). Some sections describe plans that later sections supersede; the measured S24+ results are at the bottom. Start with the README for the current state.
+
+## Phase 1 status (2026-11-22)
 
 Phase 1 is everything that does not need the owner's phone. It ran on the build server (Docker,
 8 CPUs, 12 GB), on this PC (Gradle assembleDebug, a headless emulator for functional checks only),
@@ -53,7 +57,7 @@ which the HTP does take (the w8a8 graphs start that way and compile). Until then
 only NPU path; the lookup table packing still serves the w8a8 recipe.
 
 Export and checks ran on the build server (`toolkit/.../export_fast.py`, report in
-`/srv/mistiq/agent/seeanything-dev/out/fast/report.json`):
+the build server, not committed):
 
 | check | result |
 |---|---|
@@ -106,7 +110,7 @@ stopped charging, thermal status reached 4 to 5, and on a later 90 s run One UI 
 overheating.
 
 The first policy (burst, then sustained, then detector on every 2nd camera frame) failed its unplugged
-600 s soak (`spike/results/20261123-181840-10.0.0.129_36651`): 4 s burst, 60 s sustained, 535 s
+600 s soak (`spike/results/20261123-181840-<serial>`): 4 s burst, 60 s sustained, 535 s
 throttled, yet the battery rose from 35.9 to 51.7 C and the status reached 4 and stayed. Why:
 
 * Skipping every 2nd camera frame did not reduce work: the camera delivers about 30 frames a second and
@@ -156,7 +160,7 @@ Thermal soak (phone UNPLUGGED, wireless debugging, real objects in view):
 
 `THERMAL_POLICY=off` runs the same soak without the policy for comparison (let the phone cool first).
 Every run also writes `dumpsys battery` every 30 s to `<tag>_battery_temps.txt`. A serial with a colon
-(`ip:port`) now gets a Windows safe results folder (`10.0.0.129_44231`); the old folder name with a colon
+(`ip:port`) now gets a Windows safe results folder (`192.168.1.20_44231` style); the old folder name with a colon
 is why today's JSON pulls silently failed.
 
 Retest (owner's go, phone unlocked, real objects in front of the camera), from the repo root in Git Bash:
@@ -296,7 +300,7 @@ The w8a8 SAM decoder is a **no go** (0.377). The FP16 detector only changes answ
 grazing the 0.10 threshold; the w8a8 detector changes most answers for real, so it stays an
 option, not the default. The AP cost of each is in the CPU table below.
 
-PLACEHOLDER_CPU_DRIFT
+The larger CPU drift report (COCO val2017, more images, AP per recipe) was not finished for this release; the on device table above is the only drift evidence so far.
 
 ## What is stubbed or not done
 
@@ -335,7 +339,7 @@ PLACEHOLDER_CPU_DRIFT
 * **Preprocessing parity**: the app resizes with Android's filtered bitmap scaling, the toolkit
   with OpenCV bilinear. On the emulator the same boxes come out with scores 0.05 to 0.08 apart on
   the cats image; one word near the 0.10 threshold (couch, 0.12) appears only on Android.
-* **No README, no demo video, no GitHub repo, no push.** Local git only, per the brief.
+* **No phone demo video yet.** The README carries the measured numbers and an emulator screenshot.
 
 ## Risks
 
@@ -374,13 +378,13 @@ is sideloaded and can be removed afterwards with `adb uninstall io.github.sharve
    `./gradlew.bat --no-daemon --max-workers=3 assembleDebug` gives
    `app/build/outputs/apk/debug/seeanything-debug.apk`.
 2. Model bundle on the PC: `spike/bundle/models` (copied from the build server,
-   `/srv/mistiq/agent/seeanything-dev/out/phase2_bundle/`, with the `.io.json` sidecars) and
+   the build server, with the `.io.json` sidecars) and
    `spike/bundle/frames` (9 COCO val2017 images with cats, cups, bottles, books, dogs, chairs,
    remotes, people). Already copied on 2026-11-22: 589 MB, the fp16, w8a8 and int8dyn recipes; its
    `sam_encoder_fp16.tflite` is the rank 4 TinyViT export (no CPU fallback on the S24 NPU). Git
    ignores the whole folder.
 3. Find the serial: `adb devices -l` (the S24 shows as `SM-S926U1`; over wireless debugging the
-   serial looks like `adb-R5CX22EK2HE-..._adb-tls-connect._tcp`).
+   serial looks like `adb-<device id>-..._adb-tls-connect._tcp`).
 4. Run, from the repo root in Git Bash, with the owner's go for that run:
    `SEEANYTHING_PHONE_GO=yes ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe" bash spike/run_spike.sh <serial> spike/bundle/models --plan full --frames spike/bundle/frames`
    The script installs the APK, grants the camera permission, pushes the fp16, w8a8 and int8dyn
