@@ -103,4 +103,12 @@ class OwlPostTest {
         assertEquals(0, dets.size)
         assert(abs(OwlPost.DEPLOY_THRESHOLD - 0.10f) < 1e-9f)
     }
+
+    @Test
+    fun mouseIsPromptedAsComputerMouse() {
+        assertEquals("computer mouse", OwlPost.promptWord("mouse"))
+        assertEquals("computer mouse", OwlPost.promptWord(" Mouse "))
+        assertEquals("cup", OwlPost.promptWord("cup"))
+        assertEquals("computer mouse", OwlPost.promptWord("computer mouse"))
+    }
 }

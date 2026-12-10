@@ -209,7 +209,7 @@ class Pipeline(
                 out.add(hit)
                 continue
             }
-            val ids = tokenizer.encode(prompt.replace("{}", w))
+            val ids = tokenizer.encode(prompt.replace("{}", OwlPost.promptWord(w)))
             owlText.setInt(0, ids)
             val t = owlText.run()
             ms += t

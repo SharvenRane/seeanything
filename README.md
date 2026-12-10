@@ -149,10 +149,15 @@ head against the Python head on a golden case. CI runs both on every push.
   laptop" does not. Small objects are weak at its 768 px input with 32 px patches.
 * Speed drops to about 8 fps once the phone is warm (see above).
 * Look alike objects score low but not zero: in a live S24 test a mouse and a keyboard scored 0.11 to
-  0.25 as "remote control". On 33 COCO val photos with cups, bottles, books, phones, remotes, keyboards
-  and mice, the default cutoff of 0.16 gets 79% of boxes right and finds 26 of 39 labelled objects
-  (0.10: 72% and 34 of 39; 0.25: 82% and 20 of 39). The slider under the word box moves the cutoff
-  between 0.05 and 0.60.
+  0.25 as "remote control". The default cutoff is 0.16; the slider under the word box moves it between
+  0.05 and 0.60. On 466 COCO images with 15 everyday words, 0.16 gives precision .67 and recall .49
+  (0.10 finds more and draws twice the wrong boxes; 0.20 is cleaner and misses more). Per word cutoffs
+  did not beat one shared cutoff on held out images.
+* "phone" also fires on screens, clocks and other dark rectangles, sometimes above 0.5; no cutoff fixes
+  that. "mouse" means the animal to OWL-ViT, so the app prompts it as "computer mouse" (1 of 42 mice
+  found before, 39 of 42 after).
+* Boxes can blink between frames: in public desk and kitchen clips 8 to 11% of boxes on a still scene
+  were gone by the next sampled frame. Holding a box for a frame or two is on the list.
 * Masks are recomputed for the top 4 boxes; nothing tracks objects between frames yet.
 * Models are installed over `adb`; there is no in app download yet.
 * The GPU path is unproven: the TFLite GPU delegate rejected these transformer graphs in AI Hub profiles.

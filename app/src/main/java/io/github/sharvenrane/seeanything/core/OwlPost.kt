@@ -26,6 +26,15 @@ object OwlPost {
     const val APP_THRESHOLD = 0.16f
     const val NMS_IOU = 0.5f
 
+    /**
+     * Words OWL-ViT reads as something else. "mouse" means the animal to it: on 466 COCO images it found
+     * 1 of 42 computer mice as "mouse" and 39 of 42 as "computer mouse". The label on screen keeps the
+     * word the user typed; only the text prompt changes.
+     */
+    val PROMPT_ALIASES = mapOf("mouse" to "computer mouse")
+
+    fun promptWord(word: String): String = PROMPT_ALIASES[word.trim().lowercase()] ?: word
+
     /** Row major [P, Q] sigmoid scores. classEmbeds is [P, D], each textEmbeds entry is [D]. */
     fun scores(classEmbeds: FloatArray, shift: FloatArray, scale: FloatArray, textEmbeds: List<FloatArray>, d: Int): FloatArray {
         val p = shift.size
