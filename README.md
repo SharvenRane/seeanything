@@ -1,4 +1,3 @@
-<p align="center"><img src="docs/img/banner.png" alt="seeanything: type any word, the phone finds it and outlines it" width="100%"></p>
 
 # seeanything
 
