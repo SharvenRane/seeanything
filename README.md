@@ -45,7 +45,7 @@ Accuracy checks (details in `docs/STATUS.md`):
 | check | result |
 |---|---|
 | EdgeTAM masks vs COCO ground truth, 43 boxes, CPU | mean IoU 0.830 (MobileSAM 0.816) |
-| FP16 graphs on the S24 NPU vs the PyTorch FP32 reference, 30 COCO images | mask IoU 0.985, 0 of 30 images with a real answer change (6 differ only by boxes near the 0.10 score threshold) |
+| FP16 graphs on the S24 NPU vs the PyTorch FP32 reference, 30 COCO images | mask IoU 0.985, 0 of 30 images with a real answer change (6 differ only by boxes near the 0.10 score threshold used for this check; the app draws from 0.16 by default) |
 | INT8 (w8a8) detector on the same images | 28 of 30 answers changed, so INT8 is an option, not the default |
 | OWL-ViT wrappers vs Hugging Face `OwlViTForObjectDetection` | logits within 3.8e-6, identical boxes |
 
@@ -148,6 +148,11 @@ head against the Python head on a golden case. CI runs both on every push.
 * OWL-ViT B/32 knows object names, not long descriptions. "mug" works; "the blue mug next to the
   laptop" does not. Small objects are weak at its 768 px input with 32 px patches.
 * Speed drops to about 8 fps once the phone is warm (see above).
+* Look alike objects score low but not zero: in a live S24 test a mouse and a keyboard scored 0.11 to
+  0.25 as "remote control". On 33 COCO val photos with cups, bottles, books, phones, remotes, keyboards
+  and mice, the default cutoff of 0.16 gets 79% of boxes right and finds 26 of 39 labelled objects
+  (0.10: 72% and 34 of 39; 0.25: 82% and 20 of 39). The slider under the word box moves the cutoff
+  between 0.05 and 0.60.
 * Masks are recomputed for the top 4 boxes; nothing tracks objects between frames yet.
 * Models are installed over `adb`; there is no in app download yet.
 * The GPU path is unproven: the TFLite GPU delegate rejected these transformer graphs in AI Hub profiles.

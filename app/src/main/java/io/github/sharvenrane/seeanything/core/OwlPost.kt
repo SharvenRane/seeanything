@@ -18,7 +18,12 @@ data class Detection(
  * Same math as toolkit/src/seeanything_export/owl_post.py; unit tests pin both.
  */
 object OwlPost {
-    const val DEPLOY_THRESHOLD = 0.10f
+    const val DEPLOY_THRESHOLD = 0.10f // export and drift checks compare every box above this
+    // What the app draws by default: live camera frames scored 0.11 to 0.25 for look alike objects
+    // (a mouse as "remote control"). On 33 COCO val photos (cups, bottles, books, phones, remotes,
+    // keyboards, mice) 0.16 cuts the wrong boxes from 31 to 14 and still finds 26 of 39 labelled
+    // objects; 0.25 finds only 20. The on screen slider changes it.
+    const val APP_THRESHOLD = 0.16f
     const val NMS_IOU = 0.5f
 
     /** Row major [P, Q] sigmoid scores. classEmbeds is [P, D], each textEmbeds entry is [D]. */

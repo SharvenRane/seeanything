@@ -133,6 +133,7 @@ class Pipeline(
     var maxMasks: Int = 4,
     @Volatile var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
+    @Volatile var minScore: Float = OwlPost.APP_THRESHOLD, // boxes below this are not drawn or masked
 ) : Detector, AutoCloseable {
     override val description get() = "OWL-ViT B/32 + ${if (edgetam) "EdgeTAM" else "MobileSAM"}, $variant, requested $backend, htp $npuPerf"
 
@@ -291,7 +292,7 @@ class Pipeline(
             val scale = owlImage.outFloat(2)
             val boxes = owlImage.outFloat(3)
             val sc = OwlPost.scores(ce, shift, scale, curEmbeds, ce.size / shift.size)
-            dets = OwlPost.decode(sc, curEmbeds.size, boxes, w, h)
+            dets = OwlPost.decode(sc, curEmbeds.size, boxes, w, h, conf = minScore)
         }
         t = mark("owl_head", t)
 

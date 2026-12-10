@@ -19,6 +19,8 @@ class OverlayView(ctx: Context) : View(ctx) {
     @Volatile var frame: Bitmap? = null
     @Volatile var fillCenter = true
     @Volatile var hud: List<String> = emptyList()
+    // top of the stats block: just under the word box and the score slider, set by the activity after layout
+    @Volatile var hudTop: Float = 200f
     /** Shown big in the middle while inference is paused (thermal policy); null hides it. */
     @Volatile var note: String? = null
     private val notePaint = Paint().apply { color = Color.WHITE; textSize = 44f; isAntiAlias = true; textAlign = Paint.Align.CENTER; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
@@ -71,8 +73,8 @@ class OverlayView(ctx: Context) : View(ctx) {
                 c.drawText("$name ${"%.2f".format(d.score)}", ox + d.x0 * s + 6f, oy + d.y0 * s + 36f, label)
             }
         }
-        if (hud.isNotEmpty()) c.drawRect(0f, 200f, width.toFloat(), 200f + 36f * hud.size + 14f, hudBack)
-        var y = 230f
+        if (hud.isNotEmpty()) c.drawRect(0f, hudTop, width.toFloat(), hudTop + 36f * hud.size + 14f, hudBack)
+        var y = hudTop + 30f
         for (line in hud) {
             c.drawText(line, 24f, y, hudPaint)
             y += 36f

@@ -17,6 +17,8 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -58,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference
  *   words        comma separated words            (default "cup")
  *   source       camera | images                  (images = loop over the jpg and png files in files/frames)
  *   masks        true | false                     (default true)
+ *   min_score    float 0.05 to 0.60: lowest box score drawn (default 0.16, also a slider on screen)
  *   max_masks    int                              (default 4)
  *   mask_every   int: mask encoder on every Nth frame (default 1)
  *   bench        true to run a scripted benchmark and write files/bench/<tag>.json
@@ -91,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private val variant by lazy { args.getString("variant") ?: ModelStore.defaultVariant(backend) }
     private val source by lazy { args.getString("source") ?: "camera" }
     private val npuPerf by lazy { NpuPerf.parse(args.getString("npu_perf")) }
+    private val minScore by lazy { (args.getString("min_score")?.toFloatOrNull() ?: io.github.sharvenrane.seeanything.core.OwlPost.APP_THRESHOLD).coerceIn(0.05f, 0.60f) }
     private val thermalAdaptive by lazy { (args.getString("thermal_policy") ?: "adaptive").lowercase() != "off" }
     private var thermal: ThermalGovernor? = null
     // cool mode asks for a smaller analysis stream (less camera and conversion work); main thread only
@@ -145,9 +149,37 @@ class MainActivity : AppCompatActivity() {
         }
         bar.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(masks)
-        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        // second row: the lowest score a box needs to be drawn (5 to 60 percent)
+        val scoreLabel = TextView(this).apply { setTextColor(Color.WHITE); text = scoreText(minScore) }
+        val scoreBar = SeekBar(this).apply {
+            max = 55
+            progress = Math.round(minScore * 100) - 5
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, value: Int, fromUser: Boolean) {
+                    val v = (value + 5) / 100f
+                    scoreLabel.text = scoreText(v)
+                    pipeline?.minScore = v
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 4, 0, 0) }
+        row2.addView(scoreLabel)
+        row2.addView(scoreBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0x99000000.toInt())
+        }
+        bar.setBackgroundColor(0x00000000)
+        top.addView(bar)
+        top.addView(row2.also { it.setPadding(16, 0, 16, 8) })
+        root.addView(top, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        top.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ -> overlay.hudTop = bottom.toFloat() }
         setContentView(root)
     }
+
+    private fun scoreText(v: Float) = "min score %.2f".format(v)
 
     private fun requestWords(words: List<String>) {
         if (words.isEmpty()) return
@@ -171,7 +203,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val dir = "tokenizer"
             val tok = ClipTokenizer.fromGzip(assets.open("$dir/vocab.json.gzip"), assets.open("$dir/merges.txt.gzip"))
-            val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true),
+            val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true), minScore = minScore,
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
             thermal = ThermalGovernor(this, thermalAdaptive, p.maskEvery,
