@@ -204,6 +204,7 @@ class MainActivity : AppCompatActivity() {
             val dir = "tokenizer"
             val tok = ClipTokenizer.fromGzip(assets.open("$dir/vocab.json.gzip"), assets.open("$dir/merges.txt.gzip"))
             val p = Pipeline(this, store, backend, variant, npuPerf = npuPerf, tokenizer = tok, masksOn = args.getBoolean("masks", true), minScore = minScore,
+                holdFrames = if (source == "camera" && !args.getBoolean("selftest", false)) 2 else 0,
                 maxMasks = args.getInt("max_masks", 4), maskEvery = args.getInt("mask_every", 1))
             pipeline = p
             thermal = ThermalGovernor(this, thermalAdaptive, p.maskEvery,

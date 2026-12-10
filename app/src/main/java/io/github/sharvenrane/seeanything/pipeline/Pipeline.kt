@@ -2,6 +2,7 @@ package io.github.sharvenrane.seeanything.pipeline
 
 import android.content.Context
 import android.graphics.Bitmap
+import io.github.sharvenrane.seeanything.core.BoxHold
 import io.github.sharvenrane.seeanything.core.ClipTokenizer
 import io.github.sharvenrane.seeanything.core.Detection
 import io.github.sharvenrane.seeanything.core.ImagePrep
@@ -134,10 +135,12 @@ class Pipeline(
     @Volatile var maskEvery: Int = 1, // run the mask encoder on every Nth frame; in between the last outlines are kept
     val stats: LatencyStats = LatencyStats(),
     @Volatile var minScore: Float = OwlPost.APP_THRESHOLD, // boxes below this are not drawn or masked
+    holdFrames: Int = 2, // live camera: keep a lost box this many frames; 0 for unrelated still images
 ) : Detector, AutoCloseable {
     override val description get() = "OWL-ViT B/32 + ${if (edgetam) "EdgeTAM" else "MobileSAM"}, $variant, requested $backend, htp $npuPerf"
 
     private val files = store.recipe(variant)
+    private val hold = BoxHold(maxAge = holdFrames)
     // The HTP mode is fixed for the life of the pipeline: LiteRT 2.4.0 takes Qualcomm options only at create,
     // and on the S24+ a create with another mode compiled every graph again (23 s, native heap up by about
     // 700 MB in the 2026-11-23 soak). The thermal policy changes the amount of work instead.
@@ -294,6 +297,7 @@ class Pipeline(
             val sc = OwlPost.scores(ce, shift, scale, curEmbeds, ce.size / shift.size)
             dets = OwlPost.decode(sc, curEmbeds.size, boxes, w, h, conf = minScore)
         }
+        dets = hold.update(dets, wordsVersion)
         t = mark("owl_head", t)
 
         val outlines = ArrayList<Outline>()
