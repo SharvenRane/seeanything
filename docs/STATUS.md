@@ -160,7 +160,7 @@ Thermal soak (phone UNPLUGGED, wireless debugging, real objects in view):
 
 `THERMAL_POLICY=off` runs the same soak without the policy for comparison (let the phone cool first).
 Every run also writes `dumpsys battery` every 30 s to `<tag>_battery_temps.txt`. A serial with a colon
-(`ip:port`) now gets a Windows safe results folder (`192.168.1.20_44231` style); the old folder name with a colon
+(`ip:port`) now gets a Windows safe results folder (`10.0.0.5_5555` style); the old folder name with a colon
 is why today's JSON pulls silently failed.
 
 Retest (owner's go, phone unlocked, real objects in front of the camera), from the repo root in Git Bash:
